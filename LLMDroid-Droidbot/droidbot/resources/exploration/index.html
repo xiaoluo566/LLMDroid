@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>探索回放 · MAESTRO</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 7V4h3m10 0h3v3m0 10v3h-3m-10 0H4v-3m4-5h8m-4-4v8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span><span>MAESTRO<span class="brand-product">实验记录</span></span></div>
+    <span id="connection" class="status" data-mode="connecting" role="status">连接中</span>
+  </header>
+  <main class="main">
+    <section class="intro">
+      <div>
+        <p id="run-name" class="eyebrow">ANDROID GUI TESTING</p>
+        <h1>探索回放</h1>
+        <p class="subtitle">查看实验中发现的页面、控件，以及每次操作前后的变化。</p>
+      </div>
+      <button type="button" id="follow" class="button primary" disabled>跟随最新</button>
+    </section>
+    <section class="stats" aria-label="实验概况">
+      <div class="metric"><span>已记录页面</span><strong id="page-count">—</strong></div>
+      <div class="metric"><span>首次发现控件</span><strong id="control-count">—</strong></div>
+      <div class="metric"><span>操作记录</span><strong id="step-count">—</strong></div>
+    </section>
+    <p id="archive-note" class="notice" hidden>这批记录可以回看页面和已有动作。控件首次出现的完整记录会在启用采集的新实验中提供。</p>
+    <p id="connect-error" class="notice error" role="alert" hidden>暂时无法读取实验记录。页面会自动重试。</p>
+    <div class="workspace">
+      <aside class="panel timeline-panel" aria-labelledby="timeline-title">
+        <div class="panel-heading">
+          <h2 id="timeline-title">时间线</h2>
+          <select id="timeline-filter" aria-label="筛选时间线">
+            <option value="all">全部记录</option>
+            <option value="pages">新页面</option>
+            <option value="controls">新控件</option>
+          </select>
+        </div>
+        <ol id="timeline" class="timeline"></ol>
+        <p class="empty-text" id="timeline-empty">等待实验记录。</p>
+      </aside>
+      <section class="panel screen-panel" aria-labelledby="screen-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="screen-title">设备截图</h2>
+            <p id="screen-detail" class="muted screen-detail">选择一条记录查看截图</p>
+          </div>
+          <div class="segmented" role="group" aria-label="操作前后">
+            <button type="button" id="side-before" aria-pressed="false" disabled>操作前</button>
+            <button type="button" id="side-after" aria-pressed="true" disabled>操作后</button>
+          </div>
+        </div>
+        <div id="screen-area" class="screen-area">
+          <div id="screen-empty" class="screen-empty">
+            <svg aria-hidden="true" viewBox="0 0 48 48" fill="none"><rect x="13" y="5" width="22" height="38" rx="4" stroke="currentColor" stroke-width="1.6"/><path d="M21 10h6m-5 27h4m-8-13h12m-6-6v12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <p>暂无截图</p>
+            <span id="screen-empty-detail">实验记录到第一个页面后，截图会出现在这里。</span>
+          </div>
+          <div id="screen-frame" class="screen-frame" hidden>
+            <img id="screenshot" alt="Android 实验页面截图">
+            <div id="overlays" class="overlays" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="screen-footer">
+          <div class="legend"><span><i class="swatch discovery"></i>首次发现</span><span><i class="swatch action"></i>实际操作</span></div>
+          <div class="transport" role="group" aria-label="回放控制">
+            <button type="button" id="previous" class="button" disabled>上一步</button>
+            <button type="button" id="play" class="button" disabled>播放</button>
+            <button type="button" id="next" class="button" disabled>下一步</button>
+          </div>
+        </div>
+      </section>
+      <aside class="panel details-panel" aria-labelledby="details-title">
+        <div class="panel-heading"><h2 id="details-title">本步详情</h2><span id="step-number" class="step-number">—</span></div>
+        <div id="step-details" class="step-details" hidden>
+          <span id="phase" class="phase"></span>
+          <h3 id="action-title"></h3>
+          <p id="action-time" class="muted"></p>
+          <div id="new-pages-block" class="detail-section" hidden>
+            <h3>本步新页面</h3>
+            <ul id="new-pages" class="detail-list"></ul>
+          </div>
+          <div class="detail-section">
+            <h3>本步首次发现的控件</h3>
+            <p id="controls-empty" class="muted"></p>
+            <ul id="new-controls" class="detail-list"></ul>
+          </div>
+        </div>
+        <p id="details-empty" class="empty-text">选中一条记录后，这里会显示操作及对应页面。</p>
+        <details id="goals" class="goal-panel" hidden>
+          <summary>MAESTRO 目标记录 <span id="goal-count" class="muted"></span></summary>
+          <ol id="goal-events" class="detail-list"></ol>
+        </details>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

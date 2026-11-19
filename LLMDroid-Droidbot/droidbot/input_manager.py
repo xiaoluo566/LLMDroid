@@ -2,6 +2,7 @@ import subprocess
 import time
 from typing import Literal
 
+from .exploration_recorder import ExplorationRecorder
 from .input_event import EventLog
 from .policy.input_policy import *
 from .policy.manual_policy import ManualPolicy
@@ -66,6 +67,11 @@ class InputManager(object):
 
         self.policy = self.get_input_policy(device, app, master, code_coverage)
         self.profiling_method = profiling_method
+        self.exploration_recorder = None
+        try:
+            self.exploration_recorder = ExplorationRecorder.from_env(device.output_dir, app.package_name)
+        except Exception as error:
+            self.logger.warning("Exploration recording could not start (%s)", type(error).__name__)
 
     def get_input_policy(self, device, app, master, code_coverage):
         if self.policy_name == POLICY_NONE:
@@ -103,9 +109,17 @@ class InputManager(object):
         if event is None:
             return
         self.events.append(event)
+        recording = self._exploration("begin_event")
+        try:
+            self._dispatch_event(event, recording)
+        finally:
+            if recording:
+                self._exploration("end_event")
 
+    def _dispatch_event(self, event, recording):
         event_log = EventLog(self.device, self.app, event, self.profiling_method)
         maestro = getattr(self.policy, 'maestro_runtime', None)
+        guided = False
         if maestro is None:
             event_log.start()
         else:
@@ -124,6 +138,7 @@ class InputManager(object):
             except Exception:
                 maestro.on_event_result(event, None)
                 raise
+        before = self._exploration("snapshot", event_log.from_state) if recording else None
         while True:
             time.sleep(self.event_interval)
             if not self.device.pause_sending_event:
@@ -134,8 +149,20 @@ class InputManager(object):
             if maestro is not None:
                 maestro.on_event_result(event, None)
             raise
+        if recording:
+            self._exploration("record", event_log, before, guided=guided)
         if maestro is not None:
             maestro.on_event_result(event, event_log)
+
+    def _exploration(self, method, *args, **kwargs):
+        recorder = getattr(self, "exploration_recorder", None)
+        if recorder is not None:
+            try:
+                return getattr(recorder, method)(*args, **kwargs)
+            except Exception as error:
+                self.logger.warning("Exploration recording failed during %s (%s)",
+                                    method, type(error).__name__)
+        return None
 
     def start(self):
         """
@@ -189,6 +216,7 @@ class InputManager(object):
         """
         stop sending event
         """
+        self._exploration("finish")
         if self.policy and isinstance(self.policy, UtgBasedInputPolicy):
             self.policy.debug_states()
 

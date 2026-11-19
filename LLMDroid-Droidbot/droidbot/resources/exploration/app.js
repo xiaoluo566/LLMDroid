@@ -1,0 +1,358 @@
+const el = id => document.getElementById(id);
+
+const labels = {
+  live: '实验进行中', finished: '实验已结束', archive: '历史回看',
+  explore: 'DroidBot 动作', maestro: 'MAESTRO 动作', unknown: '历史动作',
+  touch: '点击', click: '点击', long_touch: '长按', long_press: '长按',
+  scroll: '滑动', swipe: '滑动', set_text: '输入文本', text: '输入文本',
+  key: '按键', intent: '启动 / 切换', kill_app: '停止应用', input: '输入框', button: '按钮',
+  editable: '输入框', scroller: '滑动区域', clickable: '可点击控件',
+  goal_selected: '选择目标', goal_assessed: '目标判定', goal_finished: '目标结束',
+  action_proposed: '动作提案', execution_record: '设备执行',
+};
+const state = {
+  data: null, selected: null, side: 'after', selectedPage: null,
+  highlight: null, following: true, playback: null, lastResponse: null,
+};
+
+function nameOf(value) {
+  const key = String(value || '').toLowerCase();
+  return Object.hasOwn(labels, key) ? labels[key] : (value || '观察页面');
+}
+
+function timeOf(value) {
+  const str = String(value || '');
+  const match = str.match(/[T_](\d{2}):?(\d{2}):?(\d{2})/);
+  return match ? match.slice(1).join(':') : str;
+}
+
+function pageName(page) {
+  if (page?.activity) return String(page.activity).split('.').pop();
+  return page?.label || '设备页面';
+}
+
+function imageUrl(value) {
+  if (typeof value !== 'string' || !value.startsWith('/image/')) return null;
+  const url = new URL(value, window.location.origin);
+  return url.origin === window.location.origin && url.pathname.startsWith('/image/') ? url.href : null;
+}
+
+function button(text, className, onClick) {
+  const control = document.createElement('button');
+  control.type = 'button';
+  control.className = className;
+  control.textContent = text;
+  control.addEventListener('click', onClick);
+  return control;
+}
+
+function tag(text, className = 'tag') {
+  const item = document.createElement('span');
+  item.className = className;
+  item.textContent = text;
+  return item;
+}
+
+function rows() { return state.data?.rows || []; }
+function selectedRow() { return rows().find(row => row.seq === state.selected); }
+
+function viewFor(row, side) {
+  const exact = row?.[side + '_view'];
+  const fallback = state.data?.pages?.[row?.[side]];
+  return exact?.image ? { ...fallback, ...exact } : fallback || exact || null;
+}
+
+function describedAction(row) {
+  const label = row.action?.label;
+  const kind = nameOf(row.action?.kind);
+  return label && label !== kind ? kind + ' · ' + label : kind;
+}
+
+function stopPlayback() {
+  if (state.playback !== null) window.clearInterval(state.playback);
+  state.playback = null;
+}
+
+function choose(row, side = 'after') {
+  state.selected = row?.seq ?? null;
+  state.side = row && !viewFor(row, side) && viewFor(row, 'before') ? 'before' : side;
+  state.selectedPage = null;
+  state.highlight = null;
+}
+
+function showRow(row) {
+  stopPlayback();
+  state.following = false;
+  choose(row);
+  render();
+}
+
+function step(delta) {
+  const list = rows();
+  const index = list.findIndex(row => row.seq === state.selected);
+  const destination = list[index + delta];
+  if (!destination) return false;
+  state.following = false;
+  choose(destination);
+  render();
+  return true;
+}
+
+function visibleRows() {
+  const filter = el('timeline-filter').value;
+  if (filter === 'pages') return rows().filter(row => row.new_pages?.length);
+  if (filter === 'controls') return rows().filter(row => row.new_controls?.length);
+  return rows();
+}
+
+function counts() {
+  const controls = new Set();
+  for (const row of rows()) {
+    for (const control of row.new_controls || []) controls.add(JSON.stringify([control.page_id, control.id]));
+  }
+  el('page-count').textContent = Object.keys(state.data.pages || {}).length;
+  el('control-count').textContent = state.data.captured_controls ? controls.size : '—';
+  el('step-count').textContent = rows().filter(row => row.action?.kind).length;
+}
+
+function renderTimeline() {
+  const list = visibleRows();
+  const timeline = el('timeline');
+  const focusedSequence = timeline.contains(document.activeElement) ? document.activeElement.dataset.seq : null;
+  const scrollTop = timeline.scrollTop;
+  let focusTarget = null;
+  const fragment = document.createDocumentFragment();
+  for (const row of [...list].reverse()) {
+    const li = document.createElement('li');
+    const entry = button('', 'timeline-entry', () => showRow(row));
+    entry.dataset.seq = row.seq;
+    if (String(row.seq) === focusedSequence) focusTarget = entry;
+    if (row.seq === state.selected) entry.setAttribute('aria-current', 'step');
+    const meta = tag('', 'timeline-meta');
+    meta.append(tag('#' + row.seq, 'row-number'), tag(timeOf(row.tag), 'time'));
+    const heading = tag(describedAction(row), 'timeline-name');
+    const badges = tag('', 'badges');
+    if (row.new_pages?.length) badges.append(tag('+' + row.new_pages.length + ' 页面', 'tag page-tag'));
+    if (row.new_controls?.length) badges.append(tag('+' + row.new_controls.length + ' 控件', 'tag control-tag'));
+    if (row.action?.first_operated) badges.append(tag('首次操作', 'tag action-tag'));
+    entry.append(meta, heading, badges);
+    li.append(entry);
+    fragment.append(li);
+  }
+  timeline.replaceChildren(fragment);
+  timeline.scrollTop = state.following ? 0 : scrollTop;
+  focusTarget?.focus({ preventScroll: true });
+  el('timeline-empty').hidden = list.length > 0;
+  el('timeline-empty').textContent = rows().length ? '当前筛选暂无记录。' : '等待实验记录。';
+}
+
+function addBounds(target, bounds, width, height, className) {
+  if (!Array.isArray(bounds) || bounds.length !== 4 || !bounds.every(Number.isFinite) ||
+      !(width > 0) || !(height > 0)) return;
+  const [left, top, right, bottom] = bounds;
+  const clamp = (position, dimension) => Math.max(0, Math.min(100, 100 * position / dimension));
+  const x = clamp(left, width);
+  const y = clamp(top, height);
+  const w = clamp(right, width) - x;
+  const h = clamp(bottom, height) - y;
+  if (w <= 0 || h <= 0) return;
+  const outline = document.createElement('span');
+  outline.className = className;
+  Object.assign(outline.style, { left: x + '%', top: y + '%', width: w + '%', height: h + '%' });
+  target.append(outline);
+}
+
+function screenView(row) {
+  if (!state.selectedPage) return viewFor(row, state.side);
+  if (state.selectedPage === row[state.side]) return viewFor(row, state.side);
+  return state.data.pages[state.selectedPage] || null;
+}
+
+function renderBounds() {
+  const overlay = el('overlays');
+  overlay.replaceChildren();
+  const row = selectedRow();
+  const page = row && screenView(row);
+  if (!page) return;
+  const image = el('screenshot');
+  // The report may store physical display dimensions; the screenshot is what bounds overlay.
+  const width = image.naturalWidth || page.width;
+  const height = image.naturalHeight || page.height;
+  for (const control of row.new_controls || []) {
+    const observation = control.observation || control.side;
+    if (control.page_id !== page.id || (observation && observation !== state.side)) continue;
+    const highlighted = state.highlight === control.id ? ' selected' : '';
+    addBounds(overlay, control.bounds, width, height, 'outline discovery' + highlighted);
+  }
+  if (state.side === 'before' && page.id === row.before) {
+    addBounds(overlay, row.action?.bounds, width, height, 'outline action');
+  }
+}
+
+function renderScreen(row) {
+  for (const side of ['before', 'after']) {
+    const element = el('side-' + side);
+    element.disabled = !viewFor(row, side);
+    element.setAttribute('aria-pressed', String(state.side === side));
+  }
+  const page = row && screenView(row);
+  el('screen-detail').textContent = page ? pageName(page) : '选择一条记录查看截图';
+  const image = el('screenshot');
+  const source = imageUrl(page?.image);
+  el('screen-frame').hidden = !source;
+  el('screen-empty').hidden = Boolean(source);
+  el('screen-empty-detail').textContent = row ? '这条记录没有对应的截图。' : '实验记录到第一个页面后，截图会出现在这里。';
+  if (source && image.src !== source) image.src = source;
+  if (!source) image.removeAttribute('src');
+  renderBounds();
+}
+
+function inspectPage(row, pageId, side, highlight = null) {
+  stopPlayback();
+  state.following = false;
+  state.side = side || (pageId === row.after ? 'after' : 'before');
+  state.selectedPage = pageId;
+  state.highlight = highlight;
+  render();
+}
+
+function renderDetail(row) {
+  el('step-details').hidden = !row;
+  el('details-empty').hidden = Boolean(row);
+  el('step-number').textContent = row ? '#' + row.seq : '—';
+  if (!row) return;
+  el('phase').textContent = nameOf(row.phase || 'unknown');
+  el('phase').dataset.phase = row.phase || 'unknown';
+  el('action-title').textContent = describedAction(row);
+  el('action-time').textContent = [timeOf(row.tag), row.action?.first_operated && '首次操作'].filter(Boolean).join(' · ');
+  const newPages = row.new_pages || [];
+  el('new-pages-block').hidden = !newPages.length;
+  const pageItems = newPages.map(id => {
+    const item = document.createElement('li');
+    item.append(button(pageName(state.data.pages[id]), 'detail-button', () => inspectPage(row, id)));
+    return item;
+  });
+  el('new-pages').replaceChildren(...pageItems);
+  const controls = row.new_controls || [];
+  el('controls-empty').hidden = controls.length > 0;
+  el('controls-empty').textContent = state.data.captured_controls ? '本步没有首次发现的控件。' : '这批实验未采集首次发现的控件。';
+  const controlItems = controls.map(control => {
+    const item = document.createElement('li');
+    const entry = button('', 'detail-button', () => inspectPage(row, control.page_id,
+      control.observation || control.side, control.id));
+    entry.append(tag(control.label || '未命名控件', 'detail-name'), tag(nameOf(control.kind), 'detail-kind'));
+    if (control.id === state.highlight) entry.setAttribute('aria-current', 'true');
+    item.append(entry);
+    return item;
+  });
+  el('new-controls').replaceChildren(...controlItems);
+}
+
+function renderGoals() {
+  const events = state.data.goal_events || [];
+  el('goals').hidden = !events.length;
+  el('goal-count').textContent = events.length + ' 条';
+  const items = [...events].reverse().map(event => {
+    const item = document.createElement('li');
+    item.append(tag(String(event.role || 'MAESTRO') + ' · ' + nameOf(event.event), 'goal-title'));
+    if (event.summary) item.append(tag(event.summary, 'muted goal-summary'));
+    return item;
+  });
+  el('goal-events').replaceChildren(...items);
+}
+
+function render() {
+  if (!state.data) return;
+  const row = selectedRow();
+  const total = rows().length;
+  const index = rows().indexOf(row);
+  const follow = el('follow');
+  follow.disabled = !total;
+  follow.textContent = state.following ? (state.data.mode === 'live' ? '暂停跟随' : '已定位最新') : '回到最新';
+  follow.setAttribute('aria-pressed', String(state.following));
+  el('previous').disabled = index <= 0;
+  el('next').disabled = index < 0 || index >= total - 1;
+  el('play').disabled = total < 2;
+  el('play').textContent = state.playback === null ? '播放' : '暂停';
+  el('archive-note').hidden = state.data.mode !== 'archive' || state.data.captured_controls;
+  el('connection').dataset.mode = state.data.mode;
+  el('connection').textContent = nameOf(state.data.mode);
+  if (state.data.run_name) el('run-name').textContent = state.data.run_name;
+  counts();
+  renderTimeline();
+  renderScreen(row);
+  renderDetail(row);
+  renderGoals();
+}
+
+el('timeline-filter').addEventListener('change', renderTimeline);
+el('screenshot').addEventListener('load', renderBounds);
+el('screenshot').addEventListener('error', () => {
+  if (!el('screenshot').getAttribute('src')) return;
+  el('screen-frame').hidden = true;
+  el('screen-empty').hidden = false;
+  el('screen-empty-detail').textContent = '暂时无法读取这张截图。';
+});
+for (const side of ['before', 'after']) {
+  el('side-' + side).addEventListener('click', () => {
+    stopPlayback();
+    state.following = false;
+    state.side = side;
+    state.selectedPage = null;
+    state.highlight = null;
+    render();
+  });
+}
+el('follow').addEventListener('click', () => {
+  stopPlayback();
+  state.following = state.data.mode !== 'live' || !state.following;
+  if (state.following) choose(rows().at(-1));
+  render();
+});
+el('previous').addEventListener('click', () => { stopPlayback(); step(-1); });
+el('next').addEventListener('click', () => { stopPlayback(); step(1); });
+el('play').addEventListener('click', () => {
+  if (state.playback !== null) {
+    stopPlayback();
+  } else {
+    state.following = false;
+    if (state.selected === rows().at(-1)?.seq) choose(rows()[0]);
+    state.playback = window.setInterval(() => {
+      if (!step(1)) {
+        stopPlayback();
+        render();
+      }
+    }, 1200);
+  }
+  render();
+});
+
+async function refresh() {
+  try {
+    const response = await fetch('/api/run', { cache: 'no-store' });
+    if (!response.ok) throw new Error('Run unavailable');
+    const body = await response.text();
+    el('connect-error').hidden = true;
+    if (body !== state.lastResponse) {
+      const data = JSON.parse(body);
+      const oldLatest = rows().at(-1)?.seq;
+      state.data = data;
+      state.lastResponse = body;
+      const latest = rows().at(-1);
+      if (!selectedRow() || (state.following && latest?.seq !== oldLatest)) {
+        choose(data.mode === 'live' ? latest : (state.following ? latest : rows()[0]));
+      }
+      render();
+    } else {
+      el('connection').dataset.mode = state.data.mode;
+      el('connection').textContent = nameOf(state.data.mode);
+    }
+  } catch {
+    el('connection').dataset.mode = 'error';
+    el('connection').textContent = '读取中断';
+    el('connect-error').hidden = false;
+  } finally {
+    window.setTimeout(refresh, 1500);
+  }
+}
+refresh();
