@@ -53,13 +53,15 @@ class WidgetSnapshot:
     bounds: tuple[int, int, int, int] | None = field(default=None, compare=False)
     scroll_axis: str | None = None
     focused: bool = field(default=False, compare=False)
+    input_occluded: bool = False
 
     def __post_init__(self) -> None:
         if not self.widget_id:
             raise ValueError("widget_id 不能为空")
         if not self.widget_type:
             raise ValueError("widget_type 不能为空")
-        if any(type(value) is not bool for value in (self.selected, self.checked, self.checkable, self.focused)):
+        if any(type(value) is not bool for value in (
+                self.selected, self.checked, self.checkable, self.focused, self.input_occluded)):
             raise ValueError("控件状态属性必须为布尔值")
         if self.supported_actions is not None:
             actions = tuple(ActionKind(action) for action in self.supported_actions)
@@ -80,6 +82,8 @@ class WidgetSnapshot:
     @property
     def allowed_actions(self) -> tuple[ActionKind, ...]:
         """Use observed actions when known, including an explicitly empty inventory."""
+        if self.input_occluded:
+            return ()
         if self.supported_actions is not None:
             return self.supported_actions
         return _LEGACY_ACTIONS.get(self.widget_type, ())

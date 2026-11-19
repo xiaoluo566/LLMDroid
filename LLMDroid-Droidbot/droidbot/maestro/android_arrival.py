@@ -20,6 +20,8 @@ def anchor_problem(candidate, page, operations):
     target = next((widget for widget in page.widgets if widget.widget_id == target_id), None)
     if target is None or original is None:
         return 'goal_anchor_missing'
+    if target.input_occluded:
+        return 'goal_anchor_occluded'
 
     required = {kind for kind, widget_id in operations if widget_id == target_id}
     if not target.allowed_actions or not required.issubset(target.allowed_actions):
@@ -38,6 +40,8 @@ def arrival_problem(candidate, page, steps):
     first = next((widget for widget in page.widgets if widget.widget_id == first_id), None)
     if first is None:
         return 'first_step_target_missing'
+    if first.input_occluded:
+        return 'first_step_target_occluded'
     if not first.supports(kind):
         return 'first_step_action_unavailable'
     if kind == ActionKind.ENTER and not first.focused:

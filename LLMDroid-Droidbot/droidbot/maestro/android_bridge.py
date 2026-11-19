@@ -21,6 +21,11 @@ _NATIVE_ACTIONS = {
     "SCROLL_BOTTOM_UP": ActionKind.SWIPE_UP, "SCROLL_TOP_DOWN": ActionKind.SWIPE_DOWN,
     "SCROLL_RIGHT_LEFT": ActionKind.SWIPE_LEFT, "SCROLL_LEFT_RIGHT": ActionKind.SWIPE_RIGHT,
 }
+_TIMEPLANNER = "com.albul.timeplanner"
+
+
+class OccludedActionError(ValueError):
+    """The target is still in the accessibility tree behind the known input layer."""
 
 
 def _package_name(state):
@@ -121,10 +126,53 @@ def _scroll_axis(view):
         get_scroll_type().name)
 
 
-def _visible_rows(state):
+def _ancestor_ids(view, views_by_id):
+    ancestors = set()
+    parent = view.get("parent")
+    while type(parent) is int and parent in views_by_id and parent not in ancestors:
+        ancestors.add(parent)
+        parent = views_by_id[parent].get("parent")
+    return ancestors
+
+
+def _timeplanner_occluded_views(views, dimensions):
+    # These sibling branches are observed in TimePlanner, not inferred from overlap alone.
+    def unique_visible(name):
+        found = [view for view in views if view.get("visible") is True
+                 and view.get("resource_id") == f"{_TIMEPLANNER}:id/{name}"]
+        return found[0] if len(found) == 1 else None
+
+    drawer = unique_visible("drawer_layout")
+    form = unique_visible("form_content_container")
+    panel = unique_visible("filter_scroll")
+    if not (drawer and form and panel):
+        return set()
+    views_by_id = {view["temp_id"]: view for view in views if type(view.get("temp_id")) is int}
+    root = form.get("parent")
+    if drawer.get("parent") != root or type(root) is not int or root not in views_by_id:
+        return set()
+    region = _observed_bounds(panel, dimensions)
+    if region is None or form.get("temp_id") not in _ancestor_ids(panel, views_by_id):
+        return set()
+    covered = set()
+    left, top, right, bottom = region
+    for view in views:
+        if drawer.get("temp_id") not in _ancestor_ids(view, views_by_id):
+            continue
+        bounds = _observed_bounds(view, dimensions)
+        if bounds is not None:
+            x, y = (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
+            if left <= x < right and top <= y < bottom:
+                covered.add(id(view))
+    return covered
+
+
+def _visible_rows(state, *, live=False):
     package = _package_name(state)
     dimensions = _viewport_dimensions(state)
     native_events = _native_events_by_view(state)
+    occluded = (_timeplanner_occluded_views(state.views, dimensions)
+                if live and package == _TIMEPLANNER else set())
     for view in state.views:
         if not view.get("visible") or view.get("password") or view.get("is_password"):
             continue
@@ -152,14 +200,14 @@ def _visible_rows(state):
         identity = [state.foreground_activity, resource, _text(view, "class"), identity_label]
         encoded = json.dumps(identity, ensure_ascii=False).encode("utf-8")
         identifier = "w" + hashlib.sha256(encoded).hexdigest()[:16]
-        yield identifier, kind, resource, label, actions, bounds, view
+        yield identifier, kind, resource, label, actions, bounds, view, id(view) in occluded
 
 
-def _widget_bindings(state):
-    rows = tuple(_visible_rows(state))
+def _widget_bindings(state, *, live=False):
+    rows = tuple(_visible_rows(state, live=live))
     counts = Counter(row[0] for row in rows)
     occurrences = Counter()
-    for identifier, kind, resource, label, actions, bounds, view in rows:
+    for identifier, kind, resource, label, actions, bounds, view, occluded in rows:
         if counts[identifier] > 1:
             # Identical repeated controls have no safe target identity across captures.
             occurrences[identifier] += 1
@@ -172,12 +220,12 @@ def _widget_bindings(state):
                              checkable=view.get('checkable') is True,
                              focused=view.get('focused') is True,
                              supported_actions=actions, bounds=bounds,
-                             scroll_axis=_scroll_axis(view)), view
+                             scroll_axis=_scroll_axis(view), input_occluded=occluded), view
 
 
 def snapshot_from_device(run_id, version, device_state):
     """Keep the raw page fingerprint even when the observation has no UTG ID."""
-    widgets = tuple(widget for widget, _ in _widget_bindings(device_state))
+    widgets = tuple(widget for widget, _ in _widget_bindings(device_state, live=True))
     return PageSnapshot(run_id, version, device_state.state_str, widgets)
 
 
@@ -278,11 +326,15 @@ def bind_event(action, state, snapshot, goal_state):
             or snapshot.state_version != goal_state.state_version
             or action.source_state_version != snapshot.state_version
             or goal_state.pending_action_id != action.action_id
-            or goal_state.last_action != action
-            or state.state_str != snapshot.state_id):
+            or goal_state.last_action != action):
         raise ValueError("设备动作与当前任务或页面观察不匹配")
 
-    fresh = {widget.widget_id: (widget, view) for widget, view in _widget_bindings(state)}
+    fresh = {widget.widget_id: (widget, view) for widget, view in _widget_bindings(state, live=True)}
+    current = fresh.get(action.widget_id)
+    if current is not None and current[0].input_occluded:
+        raise OccludedActionError("当前前景面板遮挡待操作控件")
+    if state.state_str != snapshot.state_id:
+        raise ValueError("设备动作与当前任务或页面观察不匹配")
     try:
         planned_widget = snapshot.find_widget(action.widget_id)
         observed_widget, view = fresh[action.widget_id]

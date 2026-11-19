@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .android_arrival import anchor_problem, arrival_problem, candidate_origin
-from .android_bridge import bind_event, read_candidate_pool, snapshot_from_device
+from .android_bridge import OccludedActionError, bind_event, read_candidate_pool, snapshot_from_device
 from .android_oracle import AndroidOracle, ModelAndroidOracle, assess
 from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_observation
 from .goal_agent import GoalObservation, ModelGoalOracle
@@ -87,6 +87,7 @@ class AndroidRuntime:
         self.version = 0
         self.state = None
         self.pending = None
+        self._dispatch_block = None
         self.feedback = None
         self.passed = []
         self.uncertain_write = False
@@ -237,6 +238,7 @@ class AndroidRuntime:
                                    function=source['function'])
                         break
         self.state, self.pending, self.feedback = None, None, None
+        self._dispatch_block = None
         self.candidate, self.goal_contract = None, None
         self.filter_progress, self.visual_evidence = None, None
         self.goal_observations = ()
@@ -330,6 +332,11 @@ class AndroidRuntime:
             rebound = bind_event(action, fresh, self.before, self.state)
             return [view.get('bounds') for view in rebound.get_views()] == [
                 view.get('bounds') for view in event.get_views()]
+        except OccludedActionError:
+            self._dispatch_block = 'action_target_occluded'
+            self.write('InputManager', 'action_preflight_rejected', action_id=action.action_id,
+                       reason=self._dispatch_block, observed_page=fresh.state_str)
+            return False
         except ValueError:
             return False
 
@@ -362,6 +369,12 @@ class AndroidRuntime:
         self.state = self.state.apply_execution(record)
         evidence = verified_event_ref(self.output, event_log) if page else None
         self.write('InputManager', 'execution_record', record=asdict(record), evidence_ref=evidence)
+        if not record.dispatched and self._dispatch_block:
+            if self.candidate is not None and action.widget_id == self.candidate.target_widget_id:
+                self.block_navigation('goal_anchor_occluded')
+            else:
+                self.finish('BLOCKED', self._dispatch_block, mark_attempted=False)
+            return
         if not page or not evidence:
             self.finish('UNKNOWN', record.execution_status if not page else 'EventLog is missing')
             return
