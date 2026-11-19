@@ -167,3 +167,15 @@ class NavigationArrivalTests(unittest.TestCase):
 
         prepare.assert_called_once_with()
         self.assertEqual(self.mode(), Mode.TEST_FUNCTION)
+
+    def test_maestro_uses_one_backup_without_leaving_the_guidance_window(self):
+        self.runtime.arrival_problem.side_effect = ['anchor_missing', None]
+        self.runtime.claim_guidance_retry.return_value = True
+        self.runtime.select.return_value = SimpleNamespace(state_id='11', function='Backup')
+        monitor = self.policy._UtgBasedInputPolicy__cv_monitor = Mock()
+        self.evolve()
+        self.runtime.block_navigation.assert_called_once_with('anchor_missing')
+        self.assertTrue(self.runtime.select.call_args.kwargs['retry'])
+        self.runtime.prepare.assert_called_once_with(self.policy._live_state)
+        monitor.clear.assert_not_called()
+        self.assertEqual(self.mode(), Mode.TEST_FUNCTION)

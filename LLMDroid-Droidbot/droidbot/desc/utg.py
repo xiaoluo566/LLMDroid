@@ -432,6 +432,13 @@ class UTG(object):
                 return cluster
         return None
 
+    def maestro_route_costs(self) -> dict[int, int]:
+        """Estimate the shortest existing replay, including its initial stop event."""
+        if self.first_state is None or self.first_state.state_str not in self.G:
+            return {}
+        lengths = nx.single_source_shortest_path_length(self.G, self.first_state.state_str)
+        return {self.G.nodes[key]['state'].get_id(): 1 + steps for key, steps in lengths.items()}
+
     def get_paths(self, target_state_id: int) -> list[Path]:
         # self.logger.info(f"Try to find path from Cluster{self.current_cluster.get_id()} to Cluster{target_cluster_id}")
         # # find cluster by id

@@ -58,6 +58,7 @@ class UtgBasedInputPolicy(InputPolicy):
             from ..maestro.android_runtime import AndroidRuntime
             self.maestro_runtime = AndroidRuntime(app, self.__llm_agent.maestro_backend())
         self.__current_mode: Mode = Mode.EXPLORE
+        self.__maestro_guidance_arrived = False
 
         # cv monitor
         self.__cv_monitor: Optional[CodeCoverageMonitor] = None
@@ -303,6 +304,8 @@ class UtgBasedInputPolicy(InputPolicy):
 
         if (self.maestro_runtime is not None and self.__current_mode == Mode.TEST_FUNCTION
                 and self.maestro_runtime.state is None):
+            if self.__retry_maestro_guidance():
+                return
             self.__prepare_back_to_explore()
 
         if self.__current_mode == Mode.EXPLORE:
@@ -352,6 +355,7 @@ class UtgBasedInputPolicy(InputPolicy):
         self.__current_mode = Mode.NAVIGATE
         self.__total_guide_times += 1
         if self.maestro_runtime is not None:
+            self.__maestro_guidance_arrived = False
             self.__prepare_maestro_navigation()
             return
         # ask gpt for guidance
@@ -369,11 +373,13 @@ class UtgBasedInputPolicy(InputPolicy):
             self.logger.warning(f"There is no path from State{self.current_state.get_id()} to Cluster{self.__navigate_target}")
             self.__on_navigate_failed()
 
-    def __prepare_maestro_navigation(self):
+    def __prepare_maestro_navigation(self, *, retry=False):
         candidate = self.maestro_runtime.select(
-            self.utg, self.__llm_agent.maestro_ranked_clusters(), current_state=self._live_state)
+            self.utg, self.__llm_agent.maestro_ranked_clusters(), current_state=self._live_state,
+            current_state_id=self.current_state.get_id(), retry=retry)
         if candidate is None:
-            self.__prepare_back_to_explore()
+            if not self.__retry_maestro_guidance():
+                self.__prepare_back_to_explore()
             return
         self.__navigate_target = int(candidate.state_id)
         self.__function_to_test = candidate.function
@@ -390,6 +396,13 @@ class UtgBasedInputPolicy(InputPolicy):
             self.__current_path, self.__paths = paths[0], paths[1:]
         else:
             self.__on_navigate_over(False, failure_reason='no_known_utg_path')
+
+    def __retry_maestro_guidance(self):
+        if self.maestro_runtime is None or self.maestro_runtime.claim_guidance_retry() is not True:
+            return False
+        self.__current_mode = Mode.NAVIGATE
+        self.__prepare_maestro_navigation(retry=True)
+        return True
 
     def __maestro_arrival_ready(self):
         problem = self.maestro_runtime.arrival_problem(self._live_state)
@@ -437,11 +450,11 @@ class UtgBasedInputPolicy(InputPolicy):
                 self.maestro_runtime.block_navigation(problem)
         # Statistical navigation success rate
         if success:
-            self.__successful_guide_times += 1
+            if self.maestro_runtime is None or not self.__maestro_guidance_arrived:
+                self.__successful_guide_times += 1
+            self.__maestro_guidance_arrived = self.maestro_runtime is not None
             self.__current_mode = Mode.TEST_FUNCTION
             self.logger.info("Switch to TEST_FUNCTION mode")
-        else:
-            self.__prepare_back_to_explore()
         self.logger.info(
             f"[GUIDE STAT] {self.__successful_guide_times}/{self.__total_guide_times} success rate:{self.__successful_guide_times / self.__total_guide_times}")
 
@@ -453,6 +466,8 @@ class UtgBasedInputPolicy(InputPolicy):
         self.__maestro_arrival_problem = None
         self.__failure_in_single_round = 0
         self.__current_similarity_check = self.max_similarity
+        if not success and not self.__retry_maestro_guidance():
+            self.__prepare_back_to_explore()
 
     def __prepare_test_function(self):
         if self.maestro_runtime is not None:
@@ -460,6 +475,8 @@ class UtgBasedInputPolicy(InputPolicy):
                 from .input_policy import InputInterruptedException
                 raise InputInterruptedException('MAESTRO dispatch is uncertain; preserve evidence and stop')
             self.__event_by_llm = self.maestro_runtime.prepare(self._live_state)
+            if self.__event_by_llm is None:
+                self.__retry_maestro_guidance()
             return
         if self.__executed_steps < 5:
             # ask gpt to choose action

@@ -12,8 +12,8 @@ from .android_bridge import OccludedActionError, bind_event, read_candidate_pool
 from .android_oracle import AndroidOracle, ModelAndroidOracle, assess
 from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_observation
 from .goal_agent import GoalObservation, ModelGoalOracle
-from .goal_selection import (ModelGoalSelector, candidate_is_already_satisfied, deduplicate_candidates,
-                             step_binding)
+from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_single_step,
+                             candidate_is_already_satisfied, deduplicate_candidates, step_binding)
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
                           evaluate_goal, apply_goal_assessment)
 from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
@@ -56,8 +56,9 @@ class TracedBackend:
                    ('state_version', 'current_subgoal', 'constraints', 'allow_recapture')
                    if key in request.payload}
         if 'candidates' in request.payload:
-            details['candidate_ids'] = [item['candidate_id'] for item in request.payload['candidates']]
             details['candidates'] = request.payload['candidates']
+            if request.role == 'goal_selection':
+                details['candidate_ids'] = [item['candidate_id'] for item in request.payload['candidates']]
         self.trace.write(role, 'request', request_id=request.request_id, **details)
         try:
             response = self.backend.complete(request)
@@ -98,6 +99,11 @@ class AndroidRuntime:
         self.canary_goals = 0
         self.utg = None
         self.candidate = None
+        self._guidance_pending = None
+        self._guidance_budget = None
+        self._guidance_retry_used = False
+        self._guidance_retry_reason = None
+        self._guidance_excluded = frozenset()
         self._unavailable_targets = {}
         self.goal_contract = None
         self.filter_progress = None
@@ -121,14 +127,29 @@ class AndroidRuntime:
         if state is not None:
             context.update(goal_id=state.goal_id, step=state.current_subgoal,
                            budget=asdict(state.budget))
+        elif self._guidance_pending is not None:
+            context.update(goal_id=self._guidance_pending.goal_id,
+                           budget=asdict(self._guidance_pending.budget))
         self._stream.write(role, event, **context, **details)
 
-    def select(self, utg, clusters=None, current_state=None):
+    def select(self, utg, clusters=None, current_state=None, *, current_state_id=None, retry=False):
         self.utg = utg
+        costs = getattr(utg, 'maestro_route_costs', None)
+        compact = not self.canary and callable(costs)
+        retry_reason = self._guidance_retry_reason if retry else None
+        if retry and (not compact or not self._guidance_retry_used or retry_reason is None):
+            return None
+        if not retry:
+            self._guidance_budget = Budget() if compact else None
+            self._guidance_retry_used = False
+            self._guidance_excluded = frozenset()
+        self._guidance_retry_reason = None
         pool = read_candidate_pool(self.run_id, utg, self.app.package_name, clusters)
         candidates = tuple(candidate for candidate in pool.candidates
                            if candidate.target_widget_id is not None)
         grounded_count = len(candidates)
+        source_ranks = {c.candidate_id: rank for rank, c in enumerate(candidates, 1)}
+        ambiguous_ids = compact and len(source_ranks) != grounded_count
         current = current_state if current_state is not None else getattr(utg, 'last_state', None)
         page = None
         if self._belongs(current):
@@ -137,6 +158,12 @@ class AndroidRuntime:
             except (OSError, ValueError) as error:
                 self.write('Planner', 'selection_observation_unavailable', error_type=type(error).__name__)
         candidates, deferred = self._available_candidates(candidates, page)
+        summaries, route_rejections = (), ()
+        if compact and not ambiguous_ids:
+            if current_state_id is None and page is not None:
+                current_state_id = current.get_id()
+            candidates, summaries, route_rejections = self._rank_guidance(
+                candidates, page, current_state_id, costs(), source_ranks)
         candidates, duplicates = deduplicate_candidates(candidates)
         deduplicated_count = len(candidates)
         if page is not None:
@@ -146,22 +173,33 @@ class AndroidRuntime:
                            function=candidate.function, state_id=page.state_id,
                            target_widget_id=candidate.target_widget_id, counted_as_success=False)
             candidates = tuple(c for c in candidates if c not in satisfied)
+        if compact and not ambiguous_ids:
+            candidates = candidates[:5]
+            summaries = tuple((c, summaries[c.candidate_id]) for c in candidates)
         self.canary_fired = self.canary
-        self.write('Policy', 'canary_trigger' if self.canary else 'low_growth',
+        trigger = 'guidance_retry' if retry else 'canary_trigger' if self.canary else 'low_growth'
+        self.write('Policy', trigger, retry_reason=retry_reason,
                    candidate_count=len(candidates), grounded_candidate_count=grounded_count,
                    guidance_candidate_count=len(pool.functions),
                    deduplicated_candidate_count=deduplicated_count,
                    deferred_candidates=deferred,
+                   route_rejections=route_rejections,
                    duplicate_candidates=[{'discarded_candidate_id': discarded.candidate_id,
                                           'kept_candidate_id': kept.candidate_id}
                                          for discarded, kept in duplicates],
                    rejected_candidates=[asdict(item) for item in pool.rejected])
+        if ambiguous_ids:
+            self.write('Planner', 'selection_rejected', reason='duplicate_candidate_ids')
+            return None
         if not candidates:
             self.write('Planner', 'selection_empty', reason=(
                 'all_bound_candidates_already_satisfied' if deduplicated_count else
+                'no_current_route_candidates' if route_rejections else
                 'bound_candidates_deferred' if deferred else 'no_bound_function_candidates'))
             self.canary_finished = self.canary
             return None
+        if compact:
+            return self._choose_guidance(summaries)
         selector = self.selector
         if self.canary and getattr(utg, 'last_state', None) is not None:
             selector = ModelGoalSelector(self.selector.backend, selection_hint=(
@@ -181,17 +219,81 @@ class AndroidRuntime:
                        request_id=selected.request_id, validation_error=selected.validation_error)
             self.canary_finished = self.canary
             return None
+        self._activate_goal(selected)
+        return selected.selection.candidate
+
+    def _rank_guidance(self, candidates, page, current_id, costs, source_ranks):
+        summaries, ranked, rejected = {}, [], []
+        for candidate in candidates:
+            rank = source_ranks[candidate.candidate_id]
+            state_id = int(candidate.state_id)
+            present = page is not None and state_id == current_id
+            step = bound_single_step(candidate) if present else None
+            operations = (step_binding(step),) if step else ()
+            problem = anchor_problem(candidate, page, operations) if present else None
+            cost = 0 if present else costs.get(state_id)
+            if candidate_origin(candidate) in self._guidance_excluded:
+                problem = 'failed_in_guidance'
+            if problem or cost is None:
+                rejected.append({'candidate_id': candidate.candidate_id,
+                                 'reason': problem or 'no_known_utg_path'})
+                continue
+            anchor = next(w for w in candidate.widgets if w.widget_id == candidate.target_widget_id)
+            summaries[candidate.candidate_id] = {
+                'candidate_id': candidate.candidate_id, 'function': candidate.function[:240],
+                'source_rank': rank, 'route_actions': cost, 'current_page': present,
+                'anchor': {'id': anchor.widget_id, 'type': anchor.widget_type,
+                           'text': anchor.text[:120], 'resource_id': anchor.resource_id,
+                           'supported_actions': [kind.value for kind in anchor.allowed_actions]},
+            }
+            ranked.append((cost, rank, candidate))
+        return tuple(candidate for _, _, candidate in sorted(ranked)), summaries, rejected
+
+    def _choose_guidance(self, summaries):
+        choice = self.selector.choose_guidance(self.run_id, summaries, self._guidance_budget,
+                                               f'{self.run_id}:{uuid4().hex}')
+        if choice.candidate is None:
+            retryable = choice.budget != self._guidance_budget
+            self._guidance_budget = choice.budget
+            if retryable and not self._guidance_retry_used:
+                self._guidance_retry_reason = 'selection_failed'
+                self.write('Planner', 'guidance_choice_rejected', reason=choice.error,
+                           request_id=choice.request_id)
+            else:
+                self.write('Planner', 'selection_rejected', reason=choice.error,
+                           request_id=choice.request_id)
+            return None
+        self._guidance_budget = choice.budget
+        self._guidance_pending, self.candidate = choice, choice.candidate
+        step = bound_single_step(choice.candidate)
+        if step is None:
+            self.write('Planner', 'goal_selected', source=choice.source(), steps=(),
+                       planning='at_arrival')
+        else:
+            frozen = self.selector._freeze((choice.candidate,),
+                                           {'candidate_id': choice.candidate.candidate_id,
+                                            'subgoals': [step]}, choice.request_id)
+            self._activate_goal(GoalSelectionOutcome(choice.budget, frozen))
+        return choice.candidate
+
+    def _activate_goal(self, selected, *, trace_event='goal_selected', **details):
         self.state = selected.create_state(self.version)
         self.candidate = selected.selection.candidate
+        self._guidance_pending = None
         self.goal_contract = None
         self.filter_progress = None
         self.visual_evidence = None
         self.canary_goals += 1
         self.passed = []
         self.goal_observations = ()
-        self.write('Planner', 'goal_selected', source=dict(self.state.goal_source),
-                   steps=self.state.subgoals)
-        return selected.selection.candidate
+        self.write('Planner', trace_event, source=dict(self.state.goal_source),
+                   steps=self.state.subgoals, **details)
+
+    def claim_guidance_retry(self):
+        if self._guidance_retry_reason and not self._guidance_retry_used and not self.uncertain_write:
+            self._guidance_retry_used = True
+            return True
+        return False
 
     def _available_candidates(self, candidates, page):
         ready, deferred = [], []
@@ -208,20 +310,30 @@ class AndroidRuntime:
         return tuple(ready), deferred
 
     def arrival_problem(self, device_state):
-        if self.state is None or self.candidate is None:
+        if self.candidate is None or (self.state is None and self._guidance_pending is None):
             return 'goal_not_selected'
         if not self._belongs(device_state):
             return 'foreground_outside_test_app'
         try:
-            page = snapshot_from_device(self.run_id, self.state.state_version, device_state)
+            version = self.state.state_version if self.state else self.version
+            page = snapshot_from_device(self.run_id, version, device_state)
         except (OSError, ValueError):
             return 'navigation_observation_unavailable'
+        if self.state is None:
+            return anchor_problem(self.candidate, page, ())
         return arrival_problem(self.candidate, page, self.state.subgoals)
 
     def block_navigation(self, reason):
-        if self.state is not None and self.candidate is not None and reason.startswith('goal_anchor_'):
-            operations = tuple(step_binding(step) for step in self.state.subgoals)
-            self._unavailable_targets[candidate_origin(self.candidate)] = (reason, operations)
+        if self.candidate is not None:
+            origin = candidate_origin(self.candidate)
+            if reason.startswith('goal_anchor_'):
+                steps = self.state.subgoals if self.state else ()
+                self._unavailable_targets[origin] = (reason, tuple(step_binding(step) for step in steps))
+            if (self._guidance_budget is not None and
+                    (self.state is None or not self.state.observed_action_ids)):
+                self._guidance_budget = self.state.budget if self.state else self._guidance_budget
+                self._guidance_excluded |= {origin}
+                self._guidance_retry_reason = reason
         self.finish('BLOCKED', reason, mark_attempted=False)
 
     def finish(self, status, reason, *, mark_attempted=True):
@@ -237,7 +349,10 @@ class AndroidRuntime:
                         self.write('Planner', 'function_attempted', cluster_id=source['cluster'],
                                    function=source['function'])
                         break
+        elif self._guidance_pending is not None:
+            self.write('Graph', 'goal_finished', status=status, reason=reason)
         self.state, self.pending, self.feedback = None, None, None
+        self._guidance_pending = None
         self._dispatch_block = None
         self.candidate, self.goal_contract = None, None
         self.filter_progress, self.visual_evidence = None, None
@@ -269,17 +384,20 @@ class AndroidRuntime:
             self.state, self.pending, self.feedback = None, None, None
 
     def _prepare(self, device_state):
-        if self.state is None:
+        if self.state is None and self._guidance_pending is None:
             return None
         if not self._belongs(device_state):
             self.finish('UNKNOWN', 'Foreground activity is outside the tested app')
             return None
-        snapshot = snapshot_from_device(self.run_id, self.state.state_version, device_state)
+        version = self.state.state_version if self.state else self.version
+        snapshot = snapshot_from_device(self.run_id, version, device_state)
         if self.candidate is not None and candidate_is_already_satisfied(self.candidate, snapshot):
             self.write('Planner', 'goal_already_satisfied', candidate_id=self.candidate.candidate_id,
                        function=self.candidate.function, state_id=snapshot.state_id,
                        target_widget_id=self.candidate.target_widget_id, counted_as_success=False)
             self.finish('SKIPPED', 'The navigation goal is already satisfied; no repeated click')
+            return None
+        if self._guidance_pending is not None and not self._plan_at_arrival(snapshot):
             return None
         if self.candidate is not None and self.goal_contract is None:
             problem = arrival_problem(self.candidate, snapshot, self.state.subgoals)
@@ -320,6 +438,29 @@ class AndroidRuntime:
         self.write('Data', 'action_proposed', action=asdict(action))
         self.write('Oracle', 'rule_frozen', action_id=action.action_id, rule=asdict(rule))
         return event
+
+    def _plan_at_arrival(self, snapshot):
+        choice = self._guidance_pending
+        problem = anchor_problem(choice.candidate, snapshot, ())
+        if problem:
+            self.block_navigation(problem)
+            return False
+        observed = replace(choice.candidate, widgets=snapshot.widgets)
+        plan_request_id = f'{choice.request_id}:arrival'
+        selected = self.selector.select(self.run_id, (observed,), choice.budget,
+                                        plan_request_id, role='planner_stage')
+        self._guidance_budget = selected.budget
+        if selected.selection is None:
+            self.write('Planner', 'plan_rejected', reason=selected.error,
+                       validation_error=selected.validation_error, request_id=plan_request_id)
+            self.block_navigation('arrival_plan_rejected')
+            return False
+        # Keep the frozen original function and preserve its observation reference.
+        frozen = replace(selected.selection, goal=replace(selected.selection.goal, goal_id=choice.goal_id),
+                         candidate=choice.candidate, request_id=choice.request_id)
+        self._activate_goal(replace(selected, selection=frozen), trace_event='plan_ready',
+                            request_id=plan_request_id)
+        return True
 
     def preflight(self, event, fresh):
         if self.pending is None or event is not self.pending[0]:
@@ -369,9 +510,12 @@ class AndroidRuntime:
         self.state = self.state.apply_execution(record)
         evidence = verified_event_ref(self.output, event_log) if page else None
         self.write('InputManager', 'execution_record', record=asdict(record), evidence_ref=evidence)
-        if not record.dispatched and self._dispatch_block:
-            if self.candidate is not None and action.widget_id == self.candidate.target_widget_id:
+        if not record.dispatched and (self._dispatch_block or self._guidance_budget is not None):
+            if (self._dispatch_block and self.candidate is not None
+                    and action.widget_id == self.candidate.target_widget_id):
                 self.block_navigation('goal_anchor_occluded')
+            elif self._guidance_budget is not None:
+                self.block_navigation(self._dispatch_block or 'action_not_dispatched')
             else:
                 self.finish('BLOCKED', self._dispatch_block, mark_attempted=False)
             return
