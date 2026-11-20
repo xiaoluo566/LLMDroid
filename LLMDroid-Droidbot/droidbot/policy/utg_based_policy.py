@@ -15,7 +15,7 @@ from ..input_event import KeyEvent, InputEvent
 from ..desc.utg import UTG, Path
 from ..desc.device_state import DeviceState
 from ..desc.state_cluster import StateCluster
-from .llm_agent import QuestionMode, QuestionPayload, LLMAgent
+from .llm_agent import GUIRequestError, QuestionMode, QuestionPayload, LLMAgent
 from ..coverage.base_monitor import CodeCoverageMonitor
 from ..coverage.androlog_monitor import AndroLogCVMonitor
 from ..coverage.jacoco_monitor import JacocoCVMonitor
@@ -314,7 +314,13 @@ class UtgBasedInputPolicy(InputPolicy):
             if not should_wait:
                 should_wait = self.__check_should_wait()
             if should_wait:
-                self.__llm_agent.wait_until_queue_empty()
+                if self.maestro_runtime is None:
+                    self.__llm_agent.wait_until_queue_empty()
+                else:
+                    wait_seconds = 3 if self.__llm_agent.maestro_ranked_clusters() else 0
+                    ready = self.__llm_agent.wait_until_queue_empty(timeout=wait_seconds)
+                    if not ready and not self.__llm_agent.maestro_ranked_clusters():
+                        return
                 self.__current_mode = Mode.ASK_GUIDANCE
                 self.logger.info("Switch to ASK_GUIDANCE mode")
             else:
@@ -362,7 +368,11 @@ class UtgBasedInputPolicy(InputPolicy):
         self.__reset_future()
         self.__llm_agent.push_to_queue(QuestionPayload(mode=QuestionMode.GUIDE))
         # get target state and function
-        self.__navigate_target, self.__function_to_test = self.__future.result()
+        try:
+            self.__navigate_target, self.__function_to_test = self.__future.result()
+        except GUIRequestError:
+            self.__prepare_back_to_explore(mark_tested=False)
+            return
         # Calculate path to target state
         paths = self.utg.get_paths(target_state_id=self.__navigate_target)
         # Set path
@@ -482,7 +492,12 @@ class UtgBasedInputPolicy(InputPolicy):
             # ask gpt to choose action
             self.__reset_future()
             self.__llm_agent.push_to_queue(QuestionPayload(mode=QuestionMode.TEST_FUNCTION, state=self.current_state))
-            self.__event_by_llm = self.__future.result()
+            try:
+                self.__event_by_llm = self.__future.result()
+            except GUIRequestError:
+                self.__event_by_llm = None
+                self.__prepare_back_to_explore(mark_tested=False)
+                return
 
             self.__executed_steps += 1
 
@@ -492,7 +507,7 @@ class UtgBasedInputPolicy(InputPolicy):
             self.__event_by_llm = None
             self.logger.warning(f"TEST FUNCTION for over 5 steps, quit!")
 
-    def __prepare_back_to_explore(self):
+    def __prepare_back_to_explore(self, *, mark_tested=True):
         self.logger.info("Get ready to switch to EXPLORE mode")
         self.__current_mode = Mode.EXPLORE
         # check should wait related
@@ -504,7 +519,7 @@ class UtgBasedInputPolicy(InputPolicy):
         self.__executed_steps = 0
         self.__llm_agent.clear_executed_events()
         # consider the function is tested whether succeed or not
-        if self.maestro_runtime is None:
+        if self.maestro_runtime is None and mark_tested:
             self.__llm_agent.add_tested_function()
         self.__function_to_test = ''
         # reanalyze clusters

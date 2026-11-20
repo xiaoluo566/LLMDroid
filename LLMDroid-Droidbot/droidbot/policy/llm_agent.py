@@ -1,5 +1,4 @@
 import os.path
-import sys
 from enum import Enum
 import threading
 import json
@@ -33,6 +32,10 @@ class QuestionMode(Enum):
     REANALYSIS = 4
 
 
+class GUIRequestError(RuntimeError):
+    """A GUI model job could not deliver a usable result."""
+
+
 class QuestionPayload:
     def __init__(self, mode, cluster: Optional['StateCluster'] = None,
                  state: Optional['DeviceState'] = None,
@@ -59,6 +62,8 @@ class LLMAgent:
 
     MODEL_STR = 'gpt-4o'
     BASE_URL = 'https://api.openai.com/v1'
+    REQUEST_TIMEOUT_SECONDS = 60
+    REQUEST_ATTEMPTS = 2
 
     def __init__(self, app: 'App', utg: 'UTG'):
         self.logger = get_logger()
@@ -74,15 +79,16 @@ class LLMAgent:
             config = json.load(file)
             self.__app_name = config['AppName']
             self.__app_desc = config['Description']
-            self.__api_key = os.environ.get('LLMDROID_API_KEY') or config.get('ApiKey')
+            api_key = (os.environ.get('LLMDROID_API_KEY') or os.environ.get('OPENAI_API_KEY')
+                       or config.get('ApiKey'))
             if 'Model' in config:
                 LLMAgent.MODEL_STR = config['Model']
             if 'BaseUrl' in config:
                 LLMAgent.BASE_URL = config['BaseUrl']
             self.__start_prompt = f"I'm now testing an app called {self.__app_name} on Android.\n{self.__app_desc}\n"
         # init client
-        self.__client = OpenAI(api_key=self.__api_key)
-        self.__init_client()
+        self.__client = OpenAI(api_key=api_key, base_url=self.BASE_URL,
+                               timeout=self.REQUEST_TIMEOUT_SECONDS, max_retries=0)
 
         # overview
         self.__top_valued_cluster: list['StateCluster'] = []
@@ -99,17 +105,11 @@ class LLMAgent:
         self.__queue = Queue()
         self.__low_queue = Queue()
         self.__question_remained: int = 0
-        self.__question_remained_lock = threading.Lock()
+        self.__questions = threading.Condition()
 
-        self.__work_thread = threading.Thread(target=self.__work_loop)
-        self.__work_thread.setDaemon(True)
+        self.__work_thread = threading.Thread(target=self.__work_loop, daemon=True)
         self.__work_thread.start()
         self.logger.info("Start child thread")
-
-    def __init_client(self):
-        # self.__client.api_key = ''
-        self.__client.base_url = LLMAgent.BASE_URL
-        self.__client.timeout = 30000
 
     def maestro_backend(self):
         from ..maestro.decision_backend import OpenAICompatibleBackend
@@ -127,13 +127,13 @@ class LLMAgent:
         """
 
         if payload.mode != QuestionMode.REANALYSIS:
-            with self.__question_remained_lock:
+            with self.__questions:
                 self.__question_remained += 1
             self.__queue.put(payload)
             self.logger.info(f"Push a question to high priority queue, remains: {self.__queue.qsize()}")
         else:
             if payload.cluster in self.__top_valued_cluster[:self.__p2]:
-                with self.__question_remained_lock:
+                with self.__questions:
                     self.__question_remained += 1
                 self.__low_queue.put(payload)
                 self.logger.info(f"Push a question to low priority queue, remains: {self.__low_queue.qsize()}")
@@ -141,48 +141,49 @@ class LLMAgent:
     def __work_loop(self):
         while True:
             try:
-                payload: Optional[QuestionPayload] = None
+                payload = self.__queue.get(timeout=1)
+                self.logger.info("Consumed from high priority queue")
+            except Empty:
                 try:
-                    payload = self.__queue.get(timeout=1)
-                    self.logger.info(f"Consumed from high priority queue")
+                    payload = self.__low_queue.get(timeout=1)
+                    self.logger.info("Consumed from low priority queue")
                 except Empty:
-                    try:
-                        payload = self.__low_queue.get(timeout=1)
-                        self.logger.info(f"Consumed from low priority queue")
-                    except Empty:
-                        pass
+                    continue
+            self.__process_question(payload)
 
-                if payload:
-                    if payload.mode == QuestionMode.OVERVIEW:
-                        self.__ask_for_overview(payload)
-                    elif payload.mode == QuestionMode.GUIDE:
-                        self.__ask_for_guidance(payload)
-                    elif payload.mode == QuestionMode.TEST_FUNCTION:
-                        self.__ask_for_test_function(payload)
-                    elif payload.mode == QuestionMode.REANALYSIS:
-                        self.__ask_for_reanalysis(payload)
+    def __process_question(self, payload):
+        mode = payload.mode
+        pending_result = self.__future if mode in (QuestionMode.GUIDE, QuestionMode.TEST_FUNCTION) else None
+        try:
+            if mode == QuestionMode.OVERVIEW:
+                self.__ask_for_overview(payload)
+            elif mode == QuestionMode.GUIDE:
+                self.__ask_for_guidance(payload)
+            elif mode == QuestionMode.TEST_FUNCTION:
+                self.__ask_for_test_function(payload)
+            elif mode == QuestionMode.REANALYSIS:
+                self.__ask_for_reanalysis(payload)
+        except Exception as exc:
+            self.logger.error("[GUIModel] task_failed mode=%s error=%s", mode.name, type(exc).__name__)
+            if pending_result is not None and not pending_result.done():
+                pending_result.set_exception(GUIRequestError('GUI model request failed'))
+        else:
+            self.logger.info("[GUIModel] task_succeeded mode=%s", mode.name)
+        finally:
+            with self.__questions:
+                self.__question_remained -= 1
+                self.__questions.notify_all()
 
-                    with self.__question_remained_lock:
-                        self.__question_remained -= 1
-            except Exception as e:
-                self.logger.error(f"Child thread error: {e}")
-                import traceback
-                traceback.print_exc()
-
-    def wait_until_queue_empty(self):
-        self.logger.info(f"Wait until queue is empty...")
-        while True:
-            with self.__question_remained_lock:
-                if self.__question_remained == 0:
-                    self.logger.info(f"question all done")
-                    break
-                else:
-                    self.logger.info(f"Question remains: {self.__question_remained}")
-            time.sleep(3)
+    def wait_until_queue_empty(self, timeout=None):
+        self.logger.info("Wait until queue is empty...")
+        with self.__questions:
+            ready = self.__questions.wait_for(lambda: self.__question_remained == 0, timeout)
+        self.logger.info("question all done" if ready else "GUI summaries still pending; use ready candidates")
+        return ready
 
     def __ask_for_overview(self, payload: QuestionPayload):
         if payload.cluster is None:
-            self.logger.warning("Payload's state is None, skip")
+            raise GUIRequestError('GUI model request lacks a page cluster')
 
         self.logger.info(f"Ask for StateCluster's overview")
         # time.sleep(3)
@@ -212,43 +213,28 @@ class LLMAgent:
 
         json_resp = self.__get_response(prompt)
 
-        # process response
+        if not isinstance(json_resp.get('Overview'), str) or not isinstance(json_resp.get('Function List'), dict):
+            raise GUIRequestError('GUI model request returned an invalid overview')
+        rankings = self.__overview_rankings(payload.cluster, json_resp)
         payload.cluster.update_from_overview(json_resp)
-        if len(self.__top_valued_cluster) >= 5:
-            top_list: list[int] = []
-            key = "Top5" if "Top5" in json_resp else "Top 5"
-            top_list = json_resp[key]
-            # Store the first 5 elements of _topValuedMergedState
-            original_first5 = self.__top_valued_cluster[:5]
-            # Replace the first 5 elements of _topValuedMergedState with elements from topList
-            for i, elem in enumerate(top_list):
-                if isinstance(elem, int):
-                    cluster = self.__utg.find_cluster_by_id(elem)
-                    self.__top_valued_cluster[i] = cluster
-                elif isinstance(elem, str):
-                    cluster = self.__utg.find_cluster_by_id(int(elem[5:]))
-                    self.__top_valued_cluster[i] = cluster
-                else:
-                    self.logger.warning(f"LLM's response is neither an int list nor string list")
-            # Find elements in originalFirstFive that are not in topList
-            cluster_to_insert = []
-            for cluster in original_first5:
-                def find_by_id(target) -> bool:
-                    for elem in top_list:
-                        if isinstance(elem, int):
-                            if elem == target:
-                                return True
-                        elif isinstance(elem, str):
-                            if target == int(elem[5:]):
-                                return True
-                    return False
-                if find_by_id(cluster.get_id()):
-                    cluster_to_insert.append(cluster)
+        self.__top_valued_cluster = rankings
 
-            # Insert the elementsToInsert after the 5th element of _topValuedMergedState
-            self.__top_valued_cluster = self.__top_valued_cluster[:5] + cluster_to_insert + self.__top_valued_cluster[5:]
-        else:
-            self.__top_valued_cluster.append(payload.cluster)
+    def __overview_rankings(self, current, response):
+        previous = {cluster.get_id(): cluster for cluster in self.__top_valued_cluster}
+        known = {**previous, current.get_id(): current}
+        if len(previous) < 5:
+            return list(known.values())
+        order = response.get('Top5', response.get('Top 5'))
+        if not isinstance(order, list) or len(order) > 5:
+            raise GUIRequestError('GUI model request returned invalid page rankings')
+        selected = {}
+        for entry in order:
+            if isinstance(entry, str) and entry.startswith('State') and entry[5:].isdecimal():
+                entry = int(entry[5:])
+            if type(entry) is not int or entry not in known:
+                raise GUIRequestError('GUI model request ranked an unknown page')
+            selected[entry] = known[entry]
+        return list({**selected, **known}.values())
 
     def __ask_for_guidance(self, payload: QuestionPayload):
         self.logger.info("Ask for guidance")
@@ -379,57 +365,50 @@ class LLMAgent:
         payload.cluster.update_from_reanalysis(json_resp, unique_widgets, widgets_dict)
         # TODO update top clusters
 
-    def __get_response(self, prompt: str) -> json:
+    def __get_response(self, prompt: str) -> dict:
         save_content_to_file(self.__QA_file, title='Prompt', content=prompt)
-        begin_stamp = time.time()
-        try_times = 0
-        chat_completion = None
-        while try_times < 5:
+        for attempt in range(1, self.REQUEST_ATTEMPTS + 1):
+            started = time.monotonic()
             try:
-                chat_completion = self.__client.chat.completions.create(
-                    temperature=0,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": prompt,
-                        }
-                    ],
-                    model=LLMAgent.MODEL_STR,
-                    # other params
+                completion = self.__client.chat.completions.create(
+                    temperature=0, messages=[{"role": "user", "content": prompt}], model=self.MODEL_STR,
                 )
-                if chat_completion:
+            except Exception as exc:
+                status = getattr(exc, 'status_code', None)
+                self.logger.warning("[GUIModel] attempt_failed attempt=%d error=%s status=%s",
+                                    attempt, type(exc).__name__, status)
+                if status in (400, 401, 403, 404, 422):
                     break
-            except Exception as e:
-                self.logger.warning(f"Exception:{e}, try to ask again in 3 seconds")
+            else:
+                response = self.__record_response(completion, time.monotonic() - started)
+                try:
+                    start, end = response.find('{'), response.rfind('}')
+                    if start == -1 or end == -1:
+                        raise ValueError('missing JSON object')
+                    result = json.loads(response[start:end + 1])
+                    if isinstance(result, dict):
+                        return result
+                except ValueError:
+                    self.logger.warning("[GUIModel] attempt_failed attempt=%d error=InvalidResponse", attempt)
+            if attempt < self.REQUEST_ATTEMPTS:
                 time.sleep(3)
-                try_times += 1
+        raise GUIRequestError('GUI model request failed')
 
-        if try_times == 5:
-            self.logger.error("Error when getting LLM's response, stop testing!")
-            sys.exit()
-
-        # get response
-        response = chat_completion.choices[0].message.content
-        end_stamp = time.time()
-        with open(os.path.join(self.__app.output_dir, 'LLM-Interaction.txt'), 'a') as file:
-            time_difference = round(end_stamp - begin_stamp, 5)
-            file.write(f"{time_difference}, {len(response)}\n")
-        self.logger.info(f"Get response:\n{response}")
+    def __record_response(self, completion, elapsed):
+        if completion is None:
+            return ''
+        if completion.usage is not None:
+            record = {"model": completion.model, "usage": completion.usage.model_dump()}
+            with open(os.path.join(self.__app.output_dir, 'token-usage.jsonl'), 'a', encoding='utf-8') as file:
+                file.write(json.dumps(record) + "\n")
+        response = completion.choices[0].message.content if completion.choices else None
+        if not isinstance(response, str):
+            return ''
+        with open(os.path.join(self.__app.output_dir, 'LLM-Interaction.txt'), 'a', encoding='utf-8') as file:
+            file.write(f"{elapsed:.5f}, {len(response)}\n")
+        self.logger.info("Get response: %s", json.dumps(response, ensure_ascii=False))
         save_content_to_file(self.__QA_file, title='Response', content=response)
-        # Cut the part between curly brackets
-        pos = response.find('{')
-        if pos != -1:
-            response = response[pos:]
-        pos = response.rfind('}')
-        if pos != -1:
-            response = response[:pos + 1]
-
-        try:
-            json_resp = json.loads(response)
-            return json_resp
-        except Exception as e:
-            self.logger.warning(f"Exception({e}) occurred when transferring llm's response to json, try to get response again")
-            return self.__get_response(prompt)
+        return response
 
     def set_future(self, future):
         self.__future = future
