@@ -14,6 +14,8 @@ from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_o
 from .goal_agent import GoalObservation, ModelGoalOracle
 from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_single_step,
                              candidate_is_already_satisfied, deduplicate_candidates, step_binding)
+from .guidance_evidence import (GuidanceEvidence, guidance_shortlist, read_guidance_evidence,
+                                verification_key)
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
                           evaluate_goal, apply_goal_assessment)
 from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
@@ -104,6 +106,7 @@ class AndroidRuntime:
         self._guidance_retry_used = False
         self._guidance_retry_reason = None
         self._guidance_excluded = frozenset()
+        self._verified_functions = frozenset()
         self._unavailable_targets = {}
         self.goal_contract = None
         self.filter_progress = None
@@ -162,8 +165,9 @@ class AndroidRuntime:
         if compact and not ambiguous_ids:
             if current_state_id is None and page is not None:
                 current_state_id = current.get_id()
+            evidence = read_guidance_evidence(utg, candidates, pool.sources)
             candidates, summaries, route_rejections = self._rank_guidance(
-                candidates, page, current_state_id, costs(), source_ranks)
+                candidates, page, current_state_id, costs(), source_ranks, evidence)
         candidates, duplicates = deduplicate_candidates(candidates)
         deduplicated_count = len(candidates)
         if page is not None:
@@ -174,8 +178,8 @@ class AndroidRuntime:
                            target_widget_id=candidate.target_widget_id, counted_as_success=False)
             candidates = tuple(c for c in candidates if c not in satisfied)
         if compact and not ambiguous_ids:
-            candidates = candidates[:5]
-            summaries = tuple((c, summaries[c.candidate_id]) for c in candidates)
+            summaries = guidance_shortlist(candidates, summaries)
+            candidates = tuple(c for c, _ in summaries)
         self.canary_fired = self.canary
         trigger = 'guidance_retry' if retry else 'canary_trigger' if self.canary else 'low_growth'
         self.write('Policy', trigger, retry_reason=retry_reason,
@@ -222,7 +226,7 @@ class AndroidRuntime:
         self._activate_goal(selected)
         return selected.selection.candidate
 
-    def _rank_guidance(self, candidates, page, current_id, costs, source_ranks):
+    def _rank_guidance(self, candidates, page, current_id, costs, source_ranks, evidence):
         summaries, ranked, rejected = {}, [], []
         for candidate in candidates:
             rank = source_ranks[candidate.candidate_id]
@@ -239,15 +243,21 @@ class AndroidRuntime:
                                  'reason': problem or 'no_known_utg_path'})
                 continue
             anchor = next(w for w in candidate.widgets if w.widget_id == candidate.target_widget_id)
+            value = evidence.get(candidate.candidate_id, GuidanceEvidence())
+            verified = verification_key(candidate) in self._verified_functions
+            priority = value.priority(verified)
             summaries[candidate.candidate_id] = {
                 'candidate_id': candidate.candidate_id, 'function': candidate.function[:240],
                 'source_rank': rank, 'route_actions': cost, 'current_page': present,
+                'anchor_history': value.anchor_history, 'goal_verified': verified,
+                'untried_destination_actions': value.untried_destination_actions,
+                'exploration_priority': priority,
                 'anchor': {'id': anchor.widget_id, 'type': anchor.widget_type,
                            'text': anchor.text[:120], 'resource_id': anchor.resource_id,
                            'supported_actions': [kind.value for kind in anchor.allowed_actions]},
             }
-            ranked.append((cost, rank, candidate))
-        return tuple(candidate for _, _, candidate in sorted(ranked)), summaries, rejected
+            ranked.append((priority, cost, rank, candidate))
+        return tuple(candidate for _, _, _, candidate in sorted(ranked)), summaries, rejected
 
     def _choose_guidance(self, summaries):
         choice = self.selector.choose_guidance(self.run_id, summaries, self._guidance_budget,
@@ -339,6 +349,8 @@ class AndroidRuntime:
     def finish(self, status, reason, *, mark_attempted=True):
         if status == 'PASS' and (self.state is None or self.state.status != GoalStatus.PASS):
             raise ValueError('Goal PASS requires a verified goal assessment')
+        if status == 'PASS' and self.candidate is not None:
+            self._verified_functions |= {verification_key(self.candidate)}
         if self.state is not None:
             self.write('Graph', 'goal_finished', status=status, reason=reason)
             source = dict(self.state.goal_source)

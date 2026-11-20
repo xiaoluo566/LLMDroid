@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 from . import test_android_arrival_runtime as fixture
 from maestro.android_bridge import CandidatePool, GuidanceFunction
+from maestro.schemas import GoalStatus
 
 
 class TestCompactGuidance:
@@ -158,3 +159,59 @@ class TestCompactGuidance:
         assert self.runtime.claim_guidance_retry() is True
         finished = next(row for row in self.case.trace() if row['event'] == 'goal_finished')
         assert finished['reason'] == 'action_not_dispatched'
+
+    def test_untried_function_is_offered_ahead_of_short_repeated_navigation(self):
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        repeated = [self.candidate(i, f'tab{i}', f'navigate to Tab {i}')[0]
+                    for i in range(1, 7)]
+        new, _ = self.candidate(7, 'search', 'Search records')
+        _, live = self.candidate(8, 'other', 'Other')
+        self.utg.maestro_route_costs = lambda: {i: i for i in range(1, 8)}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c7'}
+        evidence = {c.candidate_id: GuidanceEvidence('observed_transition') for c in repeated}
+        evidence['c7'] = GuidanceEvidence('untried')
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((*repeated, new), live) == new
+        candidates = self.backend.requests[0].payload['candidates']
+        assert [c['candidate_id'] for c in candidates] == ['c7']
+        assert candidates[0]['anchor_history'] == 'untried'
+
+    def test_navigation_quota_preserves_distinct_function_and_cluster_slots(self):
+        from dataclasses import replace
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        navigation = [self.candidate(i, f'tab{i}', f'navigate to Tab {i}')[0]
+                      for i in range(1, 6)]
+        first, _ = self.candidate(6, 'search', 'Search records')
+        second, _ = self.candidate(7, 'sort', 'Sort records')
+        second = replace(second, target_cluster_id='2')
+        _, live = self.candidate(8, 'other', 'Other')
+        self.utg.maestro_route_costs = lambda: {i: i for i in range(1, 8)}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c7'}
+        all_candidates = (*navigation, first, second)
+        evidence = {c.candidate_id: GuidanceEvidence('untried') for c in all_candidates}
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select(all_candidates, live) == second
+        offered = [c['candidate_id'] for c in self.backend.requests[0].payload['candidates']]
+        assert offered[:2] == ['c1', 'c7']
+        assert set(offered) == {'c1', 'c2', 'c3', 'c6', 'c7'}
+
+    def test_verified_tab_with_untried_destination_remains_available(self):
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        tab, live = self.candidate(1, 'log', 'navigate to Log')
+        self.utg.maestro_route_costs = lambda: {1: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+        assert self.select((tab,), live) == tab
+        self.runtime.state = self.runtime.state._updated(status=GoalStatus.PASS)
+        self.runtime.finish('PASS', 'verified by test fixture')
+        revisit, live = self.candidate(2, 'log', 'navigate to Log')
+        self.utg.maestro_route_costs = lambda: {2: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        observed = {'c2': GuidanceEvidence('observed_transition', 2)}
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=observed):
+            assert self.select((revisit,), live) == revisit
+        item = self.backend.requests[-1].payload['candidates'][0]
+        assert item['goal_verified'] is True
+        assert item['untried_destination_actions'] == 2

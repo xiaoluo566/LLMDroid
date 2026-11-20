@@ -238,9 +238,17 @@ class GuidanceFunction:
 
 
 @dataclass(frozen=True)
+class GuidanceSource:
+    candidate_id: str
+    state: object
+    widget: object
+
+
+@dataclass(frozen=True)
 class CandidatePool:
     functions: tuple[GuidanceFunction, ...]
     candidates: tuple[GoalCandidate, ...]
+    sources: tuple[GuidanceSource, ...] = ()
 
     @property
     def rejected(self):
@@ -250,12 +258,12 @@ class CandidatePool:
 def _bind_candidate(run_id, cluster, item, package_name, observations):
     state = cluster.get_target_state(item.function)
     if state is None or state.get_id() < 0:
-        return None, "missing_target_state"
+        return None, "missing_target_state", None
     if _package_name(state) != package_name:
-        return None, "foreign_target_state"
+        return None, "foreign_target_state", None
     original = cluster.get_function_target_widget(item.function)
     if original is None:
-        return None, "unbound_target"
+        return None, "unbound_target", None
     key = id(state)
     if key not in observations:
         try:
@@ -264,17 +272,17 @@ def _bind_candidate(run_id, cluster, item, package_name, observations):
             observations[key] = None
     bindings = observations[key]
     if bindings is None:
-        return None, "observation_unavailable"
+        return None, "observation_unavailable", None
     matches = [widget for widget, view in bindings
                if view.get("widget") is original and widget.allowed_actions]
     if len(matches) != 1:
-        return None, "unbound_target"
+        return None, "unbound_target", None
     state_id = state.get_id()
     return GoalCandidate(
         run_id, item.candidate_id, str(state_id), item.function,
         f"states/state_{state_id}.json", item.cluster_id,
         tuple(widget for widget, _ in bindings), matches[0].widget_id,
-    ), ""
+    ), "", GuidanceSource(item.candidate_id, state, original)
 
 
 def read_candidate_pool(run_id, utg, package_name, clusters=None):
@@ -282,7 +290,7 @@ def read_candidate_pool(run_id, utg, package_name, clusters=None):
     ranked = tuple(islice(utg.clusters if clusters is None else clusters, 10))
     overview = guidance_overview(ranked)
     by_key = {f"State{cluster.get_id()}": cluster for cluster in ranked}
-    functions, candidates, observations = [], [], {}
+    functions, candidates, sources, observations = [], [], [], {}
     # Match the original Guidance dictionary, where repeated ranked clusters
     # contribute one entry and keep the position of their first occurrence.
     for key, entry in overview.items():
@@ -291,11 +299,12 @@ def read_candidate_pool(run_id, utg, package_name, clusters=None):
         names = entry.get("FunctionList", ())
         for number, name in enumerate(names, start=1):
             item = GuidanceFunction(f"c{cluster_id}-f{number}", cluster_id, name)
-            candidate, reason = _bind_candidate(run_id, cluster, item, package_name, observations)
+            candidate, reason, source = _bind_candidate(run_id, cluster, item, package_name, observations)
             functions.append(GuidanceFunction(item.candidate_id, cluster_id, name, reason))
             if candidate is not None:
                 candidates.append(candidate)
-    return CandidatePool(tuple(functions), tuple(candidates))
+                sources.append(source)
+    return CandidatePool(tuple(functions), tuple(candidates), tuple(sources))
 
 
 def candidates_from_utg(run_id, utg, package_name, clusters=None):
