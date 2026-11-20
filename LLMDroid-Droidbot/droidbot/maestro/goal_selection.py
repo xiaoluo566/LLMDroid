@@ -186,6 +186,8 @@ class ModelGoalSelector:
                             '优先选择未尝试功能，或有已观察去向且该页面还有未尝试动作的功能。'
                             'goal_verified 为真时，只有观测到未尝试的目的页动作才优先，'
                             '同等探索价值时优先当前可执行、路径短且原排序靠前的功能。'
+                            'untried_destination_actions 为 null 表示去向或后续动作未知，为 0 表示已查到去向且无未尝试动作。'
+                            'cross_state_history 为真时，探索历史来自其他状态的等价导航控件；当前去向须以执行观察为准。'
                             'anchor_history 的 attempted 或 observed_transition 不代表业务验证通过。'
                             '只返回 JSON {"candidate_id":"..."}。'),
             'candidates': [summary for _, summary in summaries],

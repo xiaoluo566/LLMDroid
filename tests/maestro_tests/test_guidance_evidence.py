@@ -1,12 +1,16 @@
 """Ground candidate usefulness in native transitions and structure-stable actions."""
 from types import SimpleNamespace
+from dataclasses import replace
 from pathlib import Path
 import sys
 
 import networkx as nx
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'LLMDroid-Droidbot' / 'droidbot'))
 from maestro.goal_selection import GoalCandidate
+from maestro.android_bridge import GuidanceSource
+from maestro.guidance_evidence import read_guidance_evidence
 from maestro.schemas import ActionKind, WidgetSnapshot
 
 
@@ -92,3 +96,103 @@ def test_text_attempts_are_matched_by_exact_control_even_when_the_value_varies()
                           is_event_explored=lambda *_: False)
     result = read_guidance_evidence(utg, (bound,), (GuidanceSource('c1', source, object()),))
     assert result['c1'] == GuidanceEvidence('attempted')
+
+
+def observed_history(source, transitions, *, removed=()):
+    graph = nx.DiGraph()
+    graph.add_node(source.state_str, state=source)
+    for before, action, after in transitions:
+        graph.add_node(before.state_str, state=before)
+        graph.add_node(after.state_str, state=after)
+        if before.state_str != after.state_str and after.state_str not in removed:
+            graph.add_edge(before.state_str, after.state_str,
+                           events={action.get_event_str(before): {'event': action}})
+    return SimpleNamespace(G=graph, transitions=transitions, is_event_explored=lambda *_: False)
+
+
+def test_navigation_recovers_a_valid_destination_from_an_equivalent_control():
+    source = state('different content', 'different structure', [event('log')])
+    observed = event('log')
+    observed.view['bounds'] = ((51, 0), (101, 50))
+    old = state('previous', 'previous structure', [observed])
+    destination = state('log page', 'log structure', [event('create note')])
+    utg = observed_history(source, [(old, observed, destination)])
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert evidence.anchor_history == 'observed_transition'
+    assert evidence.cross_state_history is True
+    assert evidence.untried_destination_actions == 1
+    assert evidence.priority(verified=False) == 0
+
+
+@pytest.mark.parametrize('variant', ('no_change', 'removed_edge', 'conflicting_destinations', 'external_destination'))
+def test_navigation_without_a_reliable_historical_destination_has_unknown_novelty(variant):
+    source = state('current', 'current structure', [event('log')])
+    observed = event('log')
+    old = state('older', 'old structure', [observed])
+    destination = state('log', 'log structure', [event('create note')],
+                        app='other' if variant == 'external_destination' else 'app')
+    transitions = [(old, observed, old if variant == 'no_change' else destination)]
+    if variant == 'conflicting_destinations':
+        transitions.append((old, observed, state('different destination', 'different structure', [event('save')])))
+    removed = (destination.state_str,) if variant == 'removed_edge' else ()
+    utg = observed_history(source, transitions, removed=removed)
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert evidence.anchor_history == 'attempted'
+    assert evidence.cross_state_history is True
+    assert evidence.untried_destination_actions is None
+
+
+@pytest.mark.parametrize('variant', ('gesture', 'other_activity', 'other_signature', 'different_label',
+                                    'duplicate_current', 'duplicate_historical', 'non_navigation'))
+def test_cross_state_navigation_requires_unique_equivalent_controls(variant):
+    current = event('log')
+    observed = event('log', 'LONG_CLICK' if variant == 'gesture' else 'CLICK')
+    if variant == 'other_signature':
+        observed.view['view_str'] = 'different container'
+    if variant == 'different_label':
+        observed.view['content_description'] = 'Delete'
+    source = state('current', 'same structure', [current, event('log')] if variant == 'duplicate_current' else [current])
+    old = state('earlier', 'same structure', [observed, event('log')] if variant == 'duplicate_historical' else [observed])
+    if variant == 'other_activity':
+        old.foreground_activity = 'app/.Editor'
+    destination = state('history', 'history structure', [event('edit')])
+    utg = observed_history(source, [(old, observed, destination)])
+    bound = replace(candidate(), function='Submit records') if variant == 'non_navigation' else candidate()
+
+    evidence = read_guidance_evidence(utg, (bound,), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert evidence.anchor_history == 'untried'
+    assert evidence.cross_state_history is False
+    assert evidence.untried_destination_actions is None
+
+
+def test_exact_destination_precedes_history_and_zero_requires_an_observed_page():
+    current, observed = event('log'), event('log')
+    source = state('current', 'current structure', [current])
+    old = state('previous', 'previous structure', [observed])
+    exact_destination = state('exact', 'exact structure', [])
+    old_destination = state('historical', 'historical structure', [event('new')])
+    utg = observed_history(source, [(source, current, exact_destination), (old, observed, old_destination)])
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert evidence.anchor_history == 'observed_transition'
+    assert evidence.cross_state_history is False
+    assert evidence.untried_destination_actions == 0
+
+
+def test_unreadable_destination_does_not_count_as_observed_zero(tmp_path):
+    current = event('log')
+    source = state('current', 'current structure', [current])
+    destination = state('exact', 'exact structure', [])
+    destination.screenshot_path = str(tmp_path / 'unavailable.png')
+    utg = observed_history(source, [(source, current, destination)])
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert evidence.anchor_history == 'observed_transition'
+    assert evidence.untried_destination_actions is None

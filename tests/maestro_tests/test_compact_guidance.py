@@ -169,13 +169,32 @@ class TestCompactGuidance:
         _, live = self.candidate(8, 'other', 'Other')
         self.utg.maestro_route_costs = lambda: {i: i for i in range(1, 8)}
         self.backend.responses['goal_selection'] = {'candidate_id': 'c7'}
-        evidence = {c.candidate_id: GuidanceEvidence('observed_transition') for c in repeated}
+        evidence = {c.candidate_id: GuidanceEvidence('observed_transition', 0) for c in repeated}
         evidence['c7'] = GuidanceEvidence('untried')
         with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
             assert self.select((*repeated, new), live) == new
         candidates = self.backend.requests[0].payload['candidates']
         assert [c['candidate_id'] for c in candidates] == ['c7']
         assert candidates[0]['anchor_history'] == 'untried'
+
+    def test_planner_distinguishes_an_unknown_destination_from_exhausted_known_destination(self):
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        exhausted, _ = self.candidate(1, 'short', 'navigate to Short')
+        unknown, _ = self.candidate(2, 'longer', 'navigate to Longer')
+        _, live = self.candidate(3, 'other', 'Other')
+        self.utg.maestro_route_costs = lambda: {1: 1, 2: 4}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        evidence = {'c1': GuidanceEvidence('observed_transition', 0),
+                    'c2': GuidanceEvidence('attempted', cross_state_history=True)}
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((exhausted, unknown), live) == unknown
+
+        offered = self.backend.requests[-1].payload['candidates']
+        assert [c['candidate_id'] for c in offered] == ['c2', 'c1']
+        assert [c['untried_destination_actions'] for c in offered] == [None, 0]
+        assert [c['cross_state_history'] for c in offered] == [True, False]
+        assert 'null' in self.backend.requests[-1].payload['instruction']
 
     def test_navigation_quota_preserves_distinct_function_and_cluster_slots(self):
         from dataclasses import replace

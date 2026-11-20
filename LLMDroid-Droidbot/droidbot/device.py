@@ -16,9 +16,13 @@ from .adapter.droidbot_ime import DroidBotIme
 from .app import App
 from .intent import Intent
 from .desc.device_state import DeviceState
+from .phase_timing import PhaseTiming
 
 DEFAULT_NUM = '1234567890'
 DEFAULT_CONTENT = 'Hello world!'
+ACTIVITY_DUMP_COMMAND = 'dumpsys activity activities'
+ACTIVITY_RECORD = re.compile(r'\*\s*Hist\s*#\d+:\s*ActivityRecord\{[^ ]+\s*[^ ]+\s*([^ ]+)\s*t(\d+)}')
+ACTIVITY_TASK_HEADER = re.compile(r'^\s*Task\s*id\s*#(\d+)|^\s*Task\{\w+\s*#(\d+)')
 
 
 class Device(object):
@@ -506,19 +510,13 @@ class Device(object):
         self.send_intent(intent)
 
     def get_top_activity_name(self):
-        """
-        Get current activity
-        """
-        r = self.adb.shell("dumpsys activity activities")
-        activity_line_re = re.compile(r'\*\s*Hist\s*#\d+:\s*ActivityRecord\{[^ ]+\s*[^ ]+\s*([^ ]+)\s*t(\d+)}')
-        m = activity_line_re.search(r)
-        if m:
-            return m.group(1)
-        # data = self.adb.shell("dumpsys activity top").splitlines()
-        # regex = re.compile("\s*ACTIVITY ([A-Za-z0-9_.]+)/([A-Za-z0-9_.]+)")
-        # m = regex.search(data[1])
-        # if m:
-        #     return m.group(1) + "/" + m.group(2)
+        """Get the current foreground activity."""
+        return self._parse_top_activity(self.adb.shell(ACTIVITY_DUMP_COMMAND))
+
+    def _parse_top_activity(self, activity_dump):
+        record = ACTIVITY_RECORD.search(activity_dump)
+        if record:
+            return record.group(1)
         self.logger.warning("Unable to get top activity name.")
         return None
 
@@ -527,46 +525,36 @@ class Device(object):
         Get current activity stack
         :return: a list of str, each str is an activity name, the first is the top activity name
         """
-        task_to_activities = self.get_task_activities()
-        top_activity = self.get_top_activity_name()
-        if top_activity:
-            for task_id in task_to_activities:
-                activities = task_to_activities[task_id]
-                if len(activities) > 0 and activities[0] == top_activity:
-                    return activities
-            self.logger.warning("Unable to get current activity stack.")
-            return [top_activity]
-        else:
+        activity_dump = self.adb.shell(ACTIVITY_DUMP_COMMAND)
+        return self._current_activity_stack(activity_dump, self._parse_top_activity(activity_dump))
+
+    def _current_activity_stack(self, activity_dump, top_activity):
+        if not top_activity:
             return None
+        for activities in self._parse_task_activities(activity_dump).values():
+            if activities and activities[0] == top_activity:
+                return activities
+        self.logger.warning("Unable to get current activity stack.")
+        return [top_activity]
 
     def get_task_activities(self):
         """
         Get current tasks and corresponding activities.
         :return: a dict mapping each task id to a list of activities, from top to down.
         """
+        return self._parse_task_activities(self.adb.shell(ACTIVITY_DUMP_COMMAND))
+
+    @staticmethod
+    def _parse_task_activities(activity_dump):
         task_to_activities = {}
-
-        lines = self.adb.shell("dumpsys activity activities").splitlines()
-        activity_line_re = re.compile(r'\*\s*Hist\s*#\d+:\s*ActivityRecord\{[^ ]+\s*[^ ]+\s*([^ ]+)\s*t(\d+)}')
-
-        for line in lines:
+        for line in activity_dump.splitlines():
             line = line.strip()
-            activity_line_task_re = re.compile(r'^\s*Task\s*id\s*#(\d+)|^\s*Task\{\w+\s*#(\d+)')
-            activity_line_task_m = activity_line_task_re.match(line)
-            if activity_line_task_m:
-                if activity_line_task_m.group(1):
-                    task_id = activity_line_task_m.group(1)
-                else:
-                    task_id = activity_line_task_m.group(2)
-                task_to_activities[task_id] = []
-            elif re.match(r'\*\s*Hist\s*#', line):
-                m = activity_line_re.match(line)
-                if m:
-                    activity = m.group(1)
-                    task_id = m.group(2)
-                    if task_id not in task_to_activities:
-                        task_to_activities[task_id] = []
-                    task_to_activities[task_id].append(activity)
+            task = ACTIVITY_TASK_HEADER.match(line)
+            if task:
+                task_to_activities[task.group(1) or task.group(2)] = []
+            elif record := ACTIVITY_RECORD.match(line):
+                activity, task_id = record.groups()
+                task_to_activities.setdefault(task_id, []).append(activity)
 
         return task_to_activities
 
@@ -810,23 +798,33 @@ class Device(object):
     def get_current_state(self) -> DeviceState:
         self.logger.debug("getting current device state...")
         current_state = None
+        timing = PhaseTiming('state')
         try:
-            views = self.get_views()
-            foreground_activity = self.get_top_activity_name()
-            activity_stack = self.get_current_activity_stack()
-            background_services = self.get_service_names()
-            screenshot_path = self.take_screenshot()
+            with timing.measure('views'):
+                views = self.get_views()
+            with timing.measure('activity_dump'):
+                activity_dump = self.adb.shell(ACTIVITY_DUMP_COMMAND)
+                foreground_activity = self._parse_top_activity(activity_dump)
+                activity_stack = self._current_activity_stack(activity_dump, foreground_activity)
+            with timing.measure('services'):
+                background_services = self.get_service_names()
+            with timing.measure('screenshot'):
+                screenshot_path = self.take_screenshot()
             self.logger.debug("finish getting current device state...")
-            current_state = DeviceState(self,
-                                        views=views,
-                                        foreground_activity=foreground_activity,
-                                        activity_stack=activity_stack,
-                                        background_services=background_services,
-                                        screenshot_path=screenshot_path)
+            with timing.measure('construct_state'):
+                current_state = DeviceState(self,
+                                            views=views,
+                                            foreground_activity=foreground_activity,
+                                            activity_stack=activity_stack,
+                                            background_services=background_services,
+                                            screenshot_path=screenshot_path)
         except Exception as e:
             self.logger.warning("exception in get_current_state: %s" % e)
             import traceback
             traceback.print_exc()
+        finally:
+            if timing.enabled:
+                timing.log(self.logger)
         self.logger.debug("finish getting current device state...")
         self.last_know_state = current_state
         if not current_state:

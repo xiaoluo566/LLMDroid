@@ -250,6 +250,7 @@ class AndroidRuntime:
                 'candidate_id': candidate.candidate_id, 'function': candidate.function[:240],
                 'source_rank': rank, 'route_actions': cost, 'current_page': present,
                 'anchor_history': value.anchor_history, 'goal_verified': verified,
+                'cross_state_history': value.cross_state_history,
                 'untried_destination_actions': value.untried_destination_actions,
                 'exploration_priority': priority,
                 'anchor': {'id': anchor.widget_id, 'type': anchor.widget_type,

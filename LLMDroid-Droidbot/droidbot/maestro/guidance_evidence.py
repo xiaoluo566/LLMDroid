@@ -10,7 +10,8 @@ from .schemas import ActionKind
 @dataclass(frozen=True)
 class GuidanceEvidence:
     anchor_history: str = 'unknown'
-    untried_destination_actions: int = 0
+    untried_destination_actions: int | None = None
+    cross_state_history: bool = False
 
     def priority(self, verified):
         if self.untried_destination_actions and not verified:
@@ -19,7 +20,9 @@ class GuidanceEvidence:
             return 1
         if self.untried_destination_actions or (self.anchor_history == 'unknown' and not verified):
             return 2
-        return 4 if verified else 3
+        if verified:
+            return 5
+        return 3 if self.untried_destination_actions is None else 4
 
 
 def verification_key(candidate):
@@ -71,55 +74,109 @@ def _anchor_events(candidate, source):
     return ()
 
 
+def _navigation_anchor(state, event):
+    """Identify unique app-owned navigation controls using the native widget fingerprint."""
+    view = getattr(event, 'view', None)
+    if not isinstance(view, dict) or _native_kind(event) != ActionKind.CLICK:
+        return None
+    package = _package_name(state)
+    resource, _, name = (view.get('resource_id') or '').partition(':id/')
+    if not (package and resource == package and name and view.get('visible')
+            and view.get('enabled') and view.get('view_str') and view.get('class')):
+        return None
+    if view.get('package') not in (None, '', package) or any(
+            view.get(flag) for flag in ('editable', 'password', 'is_password')):
+        return None
+    signature = tuple(view.get(key) for key in ('view_str', 'class', 'text', 'content_description'))
+    matches = [row for row in state.views if row.get('resource_id') == view['resource_id']
+               and row.get('visible')]
+    if len(matches) != 1 or tuple(matches[0].get(key) for key in (
+            'view_str', 'class', 'text', 'content_description')) != signature:
+        return None
+    return state.foreground_activity, view['resource_id'], signature
+
+
 def _destination_count(state, attempted):
     try:
         bindings = tuple(_widget_bindings(state, live=True))
     except OSError:
-        return 0
+        return None
     return len({key for widget, view in bindings
                 for kind in _declared_actions(view).intersection(widget.allowed_actions)
                 if (key := _family_action(state, view, kind)) and key not in attempted})
 
 
-def _candidate_evidence(utg, candidate, source, attempted, text_attempts, destinations):
+def _exact_destinations(utg, state, events, text_origins):
+    action_ids = {event.get_event_str(state) for event in events}
+    return tuple(node for node, edge in utg.G[state.state_str].items()
+                 if _package_name(utg.G.nodes[node]['state']) == _package_name(state)
+                 and (action_ids.intersection(edge.get('events', ()))
+                      or (text_origins and any(_text_origin(state, item['event']) in text_origins
+                                              for item in edge.get('events', {}).values()))))
+
+
+def _remaining_actions(utg, reached, attempted, destinations):
+    for node in reached:
+        if node not in destinations:
+            destinations[node] = _destination_count(utg.G.nodes[node]['state'], attempted)
+    counts = tuple(destinations[node] for node in reached)
+    best = max((count for count in counts if count is not None), default=None)
+    return None if best == 0 and None in counts else best
+
+
+def _related_navigation(utg, state, event, history, attempted, destinations):
+    runs = history.get(_navigation_anchor(state, event), {})
+    origins = [nodes for origin, nodes in runs.items() if origin != state.state_str]
+    if not origins:
+        return GuidanceEvidence('untried')
+    reached = set().union(*origins)
+    pages = [utg.G.nodes[node]['state'] for node in reached]
+    families = {(page.foreground_activity, getattr(page, 'structure_str', None)) for page in pages}
+    if len(families) != 1:
+        return GuidanceEvidence('attempted', cross_state_history=True)
+    return GuidanceEvidence('observed_transition', _remaining_actions(utg, reached, attempted, destinations),
+                            cross_state_history=True)
+
+
+def _candidate_evidence(utg, candidate, source, attempted, text_attempts, history, destinations):
     state = source.state
     if state.state_str not in utg.G:
         return GuidanceEvidence()
     events = _anchor_events(candidate, source)
     if not events:
         return GuidanceEvidence()
-    action_ids = {event.get_event_str(state) for event in events}
     text_origins = {key for event in events if (key := _text_origin(state, event))}
-    reached = tuple(node for node, edge in utg.G[state.state_str].items()
-                    if _package_name(utg.G.nodes[node]['state']) == _package_name(state)
-                    and (action_ids.intersection(edge.get('events', ()))
-                         or (text_origins and any(_text_origin(state, item['event']) in text_origins
-                                                 for item in edge.get('events', {}).values()))))
+    reached = _exact_destinations(utg, state, events, text_origins)
     if reached:
-        for node in reached:
-            if node not in destinations:
-                destinations[node] = _destination_count(utg.G.nodes[node]['state'], attempted)
-        return GuidanceEvidence('observed_transition', max(destinations[node] for node in reached))
-    seen = text_origins.intersection(text_attempts) or any(
-        utg.is_event_explored(event, state) for event in events)
-    return GuidanceEvidence('attempted' if seen else 'untried')
+        return GuidanceEvidence('observed_transition', _remaining_actions(utg, reached, attempted, destinations))
+    if text_origins.intersection(text_attempts) or any(utg.is_event_explored(event, state) for event in events):
+        return GuidanceEvidence('attempted')
+    if len(events) == 1 and is_navigation_function(candidate.function):
+        return _related_navigation(utg, state, events[0], history, attempted, destinations)
+    return GuidanceEvidence('untried')
 
 
 def read_guidance_evidence(utg, candidates, sources):
     """Use native action keys for transitions and stable structure for novelty."""
     if not sources:
         return {}
-    attempted, text_attempts = set(), set()
-    for state, event, _ in utg.transitions:
+    attempted, text_attempts, history = set(), set(), {}
+    for state, event, destination in utg.transitions:
         key = _family_action(state, getattr(event, 'view', None), _native_kind(event))
         if key:
             attempted.add(key)
         if key := _text_origin(state, event):
             text_attempts.add(key)
+        if anchor := _navigation_anchor(state, event):
+            nodes = history.setdefault(anchor, {}).setdefault(state.state_str, set())
+            edge = utg.G.get_edge_data(state.state_str, destination.state_str, default={})
+            if (_package_name(destination) == _package_name(state)
+                    and event.get_event_str(state) in edge.get('events', ())):
+                nodes.add(destination.state_str)
     by_id = {source.candidate_id: source for source in sources}
     destinations = {}
     return {candidate.candidate_id: _candidate_evidence(
-                utg, candidate, by_id[candidate.candidate_id], attempted, text_attempts, destinations)
+                utg, candidate, by_id[candidate.candidate_id], attempted, text_attempts, history, destinations)
             for candidate in candidates if candidate.candidate_id in by_id}
 
 

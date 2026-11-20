@@ -4,6 +4,7 @@ from typing import Literal
 
 from .exploration_recorder import ExplorationRecorder
 from .input_event import EventLog
+from .phase_timing import PhaseTiming
 from .policy.input_policy import *
 from .policy.manual_policy import ManualPolicy
 from .policy.utg_based_policy import UtgBasedInputPolicy
@@ -109,50 +110,65 @@ class InputManager(object):
         if event is None:
             return
         self.events.append(event)
-        recording = self._exploration("begin_event")
+        timing = PhaseTiming('event')
+        with timing.measure('record_begin'):
+            recording = self._exploration("begin_event")
         try:
-            self._dispatch_event(event, recording)
+            self._dispatch_event(event, recording, timing)
         finally:
             if recording:
-                self._exploration("end_event")
+                with timing.measure('record_end'):
+                    self._exploration("end_event")
+            if timing.enabled:
+                timing.log(self.logger)
 
-    def _dispatch_event(self, event, recording):
+    def _dispatch_event(self, event, recording, timing):
         event_log = EventLog(self.device, self.app, event, self.profiling_method)
         maestro = getattr(self.policy, 'maestro_runtime', None)
         guided = False
-        if maestro is None:
-            event_log.start()
-        else:
-            try:
-                guided = maestro.owns_event(event)
-                event_log.start(before_send=maestro.preflight)
-                if not event_log.dispatched:
-                    if guided:
-                        self.policy.last_event = None
-                        self.policy.last_state = None
-                        self.events.pop()
-                    maestro.on_event_result(event, event_log)
-                    return
-                if guided:
-                    event.visit()
-            except Exception:
-                maestro.on_event_result(event, None)
-                raise
-        before = self._exploration("snapshot", event_log.from_state) if recording else None
-        while True:
-            time.sleep(self.event_interval)
-            if not self.device.pause_sending_event:
-                break
         try:
-            event_log.stop()
+            with timing.measure('dispatch'):
+                if maestro is None:
+                    event_log.start()
+                else:
+                    guided = maestro.owns_event(event)
+                    event_log.start(before_send=maestro.preflight)
+            if maestro is not None and not event_log.dispatched:
+                if guided:
+                    self.policy.last_event = None
+                    self.policy.last_state = None
+                    self.events.pop()
+                with timing.measure('callback'):
+                    maestro.on_event_result(event, event_log)
+                return
+            if guided:
+                event.visit()
+        except Exception:
+            if maestro is not None:
+                maestro.on_event_result(event, None)
+            raise
+        before = None
+        if recording:
+            with timing.measure('record_before'):
+                before = self._exploration("snapshot", event_log.from_state)
+        with timing.measure('wait'):
+            while True:
+                time.sleep(self.event_interval)
+                if not self.device.pause_sending_event:
+                    break
+        try:
+            with timing.measure('collect_result'):
+                event_log.stop()
         except Exception:
             if maestro is not None:
                 maestro.on_event_result(event, None)
             raise
         if recording:
-            self._exploration("record", event_log, before, guided=guided)
+            with timing.measure('record_after'):
+                self._exploration("record", event_log, before, guided=guided)
         if maestro is not None:
-            maestro.on_event_result(event, event_log)
+            with timing.measure('callback'):
+                maestro.on_event_result(event, event_log)
 
     def _exploration(self, method, *args, **kwargs):
         recorder = getattr(self, "exploration_recorder", None)
