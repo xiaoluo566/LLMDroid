@@ -336,6 +336,8 @@ class UtgBasedInputPolicy(InputPolicy):
             return
 
         if self.__current_mode == Mode.NAVIGATE:
+            if self.maestro_runtime is not None and self.__take_live_navigation():
+                return
             status = self.__guide_check()
             # 1.If successful but not yet reaching the target, continue navigation
             if status == 1:
@@ -393,6 +395,8 @@ class UtgBasedInputPolicy(InputPolicy):
             return
         self.__navigate_target = int(candidate.state_id)
         self.__function_to_test = candidate.function
+        if self.__take_live_navigation():
+            return
         if self.current_state.get_id() == self.__navigate_target and self.__maestro_arrival_ready():
             self.__on_navigate_over(True)
             self.__prepare_test_function()
@@ -412,6 +416,14 @@ class UtgBasedInputPolicy(InputPolicy):
             return False
         self.__current_mode = Mode.NAVIGATE
         self.__prepare_maestro_navigation(retry=True)
+        return True
+
+    def __take_live_navigation(self):
+        if self.maestro_runtime.live_navigation_available(self._live_state) is not True:
+            return False
+        self.__maestro_arrival_problem = None
+        self.__on_navigate_over(True, live_anchor=True)
+        self.__prepare_test_function()
         return True
 
     def __maestro_arrival_ready(self):
@@ -446,10 +458,13 @@ class UtgBasedInputPolicy(InputPolicy):
             self.logger.info("Navigate has failed too many times")
             self.__on_navigate_over(False)
 
-    def __on_navigate_over(self, success: bool, *, failure_reason: str = 'utg_paths_exhausted'):
+    def __on_navigate_over(self, success: bool, *, failure_reason: str = 'utg_paths_exhausted',
+                           live_anchor=False):
         if self.maestro_runtime is not None:
             details = dict(arrived=success, target_state_id=self.__navigate_target,
                            observed_state_id=self.current_state.get_id())
+            if live_anchor:
+                details['arrival_source'] = 'live_anchor'
             problem = self.__maestro_arrival_problem or failure_reason
             if not success:
                 details['reason'] = problem

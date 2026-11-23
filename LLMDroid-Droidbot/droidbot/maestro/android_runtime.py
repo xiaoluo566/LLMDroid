@@ -16,6 +16,7 @@ from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_sing
                              candidate_is_already_satisfied, deduplicate_candidates,
                              navigation_action_key, step_binding)
 from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, guidance_shortlist,
+                               live_navigation_controls, live_navigation_matches,
                                read_guidance_evidence, verification_key)
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
                           evaluate_goal, apply_goal_assessment)
@@ -169,7 +170,7 @@ class AndroidRuntime:
                 current_state_id = current.get_id()
             evidence = read_guidance_evidence(utg, candidates, pool.sources)
             candidates, summaries, route_rejections = self._rank_guidance(
-                candidates, page, current_state_id, costs(), source_ranks, evidence)
+                candidates, page, current_state_id, costs(), source_ranks, evidence, current)
         candidates, duplicates = deduplicate_candidates(candidates)
         deduplicated_count = len(candidates)
         if page is not None:
@@ -228,12 +229,17 @@ class AndroidRuntime:
         self._activate_goal(selected)
         return selected.selection.candidate
 
-    def _rank_guidance(self, candidates, page, current_id, costs, source_ranks, evidence):
+    def _rank_guidance(self, candidates, page, current_id, costs, source_ranks, evidence, current=None):
         summaries, ranked, rejected = {}, [], []
+        try:
+            controls = live_navigation_controls(current, page)
+        except (OSError, ValueError):
+            controls = frozenset()
         for candidate in candidates:
             rank = source_ranks[candidate.candidate_id]
             state_id = int(candidate.state_id)
-            present = page is not None and state_id == current_id
+            present = page is not None and (state_id == current_id or
+                      live_navigation_matches(candidate, page, controls))
             step = bound_single_step(candidate) if present else None
             operations = (step_binding(step),) if step else ()
             problem = anchor_problem(candidate, page, operations) if present else None
@@ -335,6 +341,19 @@ class AndroidRuntime:
         if self.state is None:
             return anchor_problem(self.candidate, page, ())
         return arrival_problem(self.candidate, page, self.state.subgoals)
+
+    def live_navigation_available(self, device_state):
+        """Confirm the selected original navigation is actionable on this live page."""
+        if self.candidate is None or self.uncertain_write or not self._belongs(device_state):
+            return False
+        try:
+            version = self.state.state_version if self.state else self.version
+            page = snapshot_from_device(self.run_id, version, device_state)
+            controls = live_navigation_controls(device_state, page)
+        except (OSError, ValueError):
+            return False
+        return (live_navigation_matches(self.candidate, page, controls)
+                and not candidate_is_already_satisfied(self.candidate, page))
 
     def block_navigation(self, reason):
         if self.candidate is not None:

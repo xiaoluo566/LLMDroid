@@ -110,6 +110,35 @@ class NavigationArrivalTests(unittest.TestCase):
         self.runtime.prepare.assert_not_called()
         self.assertEqual(self.mode(), Mode.NAVIGATE)
 
+    def test_live_navigation_bypasses_replay_even_when_state_id_differs(self):
+        self.runtime.select.return_value = SimpleNamespace(state_id='1', function='Navigate to Log')
+        self.runtime.live_navigation_available.return_value = True
+        self.policy.utg.get_paths = Mock()
+        self.policy._UtgBasedInputPolicy__current_mode = Mode.ASK_GUIDANCE
+
+        self.evolve()
+
+        self.policy.utg.get_paths.assert_not_called()
+        self.runtime.live_navigation_available.assert_called_once_with(self.policy._live_state)
+        self.runtime.prepare.assert_called_once_with(self.policy._live_state)
+        self.runtime.write.assert_called_with('Planner', 'navigation_result', arrived=True,
+                                             target_state_id=1, observed_state_id=11,
+                                             arrival_source='live_anchor')
+        self.assertEqual(self.mode(), Mode.TEST_FUNCTION)
+
+    def test_live_navigation_uses_target_exposed_during_divergent_replay(self):
+        self.runtime.live_navigation_available.return_value = True
+        self.policy._UtgBasedInputPolicy__current_path = self.path(ActionType.CLICK)
+        self.policy.current_state.compute_similarity.return_value = 0.2
+        self.policy.utg.find_state_by_id = Mock(return_value=Mock())
+
+        self.evolve()
+
+        self.policy.utg.find_state_by_id.assert_not_called()
+        self.runtime.prepare.assert_called_once_with(self.policy._live_state)
+        self.runtime.block_navigation.assert_not_called()
+        self.assertEqual(self.mode(), Mode.TEST_FUNCTION)
+
     def test_maestro_tries_only_first_three_nonempty_paths_in_utg_order(self):
         self.runtime.select.return_value = SimpleNamespace(state_id='1', function='Confirm tutorial')
         self.runtime.arrival_problem.return_value = 'anchor_missing'

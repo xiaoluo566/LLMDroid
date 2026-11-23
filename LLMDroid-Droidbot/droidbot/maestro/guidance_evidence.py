@@ -1,7 +1,7 @@
 """Read exploration evidence without changing the UTG or autonomous policy."""
 from dataclasses import dataclass, replace
 
-from .android_arrival import candidate_origin
+from .android_arrival import anchor_problem, candidate_origin
 from .android_bridge import _NATIVE_ACTIONS, _declared_actions, _package_name, _widget_bindings
 from .goal_selection import (bound_single_step, is_navigation_function, navigation_action_key,
                              step_binding)
@@ -127,6 +127,33 @@ def _navigation_anchor(state, event):
             'view_str', 'class', 'text', 'content_description')) != signature:
         return None
     return state.foreground_activity, view['resource_id'], signature
+
+
+def live_navigation_controls(state, page):
+    """Match stable bridge IDs to native CLICK identities on this observed page."""
+    collect = getattr(state, 'get_possible_input', None)
+    if page is None or not callable(collect):
+        return frozenset()
+    events = collect()
+    if not isinstance(events, (tuple, list)):
+        return frozenset()
+    controls = {}
+    for event in events:
+        identity = _navigation_anchor(state, event)
+        if identity is not None:
+            controls[id(event.view)] = identity
+    return frozenset((widget.widget_id, controls[id(view)])
+                     for widget, view in _widget_bindings(state, live=True)
+                     if id(view) in controls)
+
+
+def live_navigation_matches(candidate, page, controls):
+    """Reuse only the original single-click navigation on an equivalent live control."""
+    if (page is None or candidate.run_id != page.run_id
+            or navigation_action_key(candidate) is None
+            or (candidate.target_widget_id, candidate.navigation_identity) not in controls):
+        return False
+    return anchor_problem(candidate, page, ((ActionKind.CLICK, candidate.target_widget_id),)) is None
 
 
 def _destination_count(state, attempted):
