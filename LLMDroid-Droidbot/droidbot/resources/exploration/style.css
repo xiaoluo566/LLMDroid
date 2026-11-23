@@ -127,7 +127,7 @@ h1 { font-size: clamp(31px, 4vw, 47px); letter-spacing: -.04em; line-height: 1.1
 .timeline-rail { position: relative; width: 32px; margin: 7px 3px 7px 0; }
 #timeline-scroll {
   position: absolute; inset: 0 auto 0 2px; width: 11px; height: 100%; margin: 0;
-  writing-mode: vertical-lr; direction: ltr; accent-color: #57796f; cursor: ns-resize;
+  writing-mode: vertical-lr; direction: rtl; accent-color: #57796f; cursor: ns-resize;
 }
 #timeline-jumps { position: absolute; inset: 8px 0 8px 14px; pointer-events: none; }
 .timeline-jump {

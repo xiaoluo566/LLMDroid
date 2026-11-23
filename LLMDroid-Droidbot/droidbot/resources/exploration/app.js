@@ -153,7 +153,7 @@ const guidanceOffsets = new Map();
 function syncTimelineThumb() {
   const timeline = el('timeline');
   const input = el('timeline-scroll');
-  input.value = Math.round(timeline.scrollTop);
+  input.value = Math.round(Number(input.max) - timeline.scrollTop);
   input.setAttribute('aria-valuetext', (Number(input.max) ? Math.round(100 * Number(input.value) / Number(input.max)) : 0) + '%');
 }
 
@@ -456,7 +456,8 @@ el('timeline').addEventListener('scroll', syncTimelineThumb, { passive: true });
 el('timeline-scroll').addEventListener('input', event => {
   stopPlayback();
   state.following = false;
-  el('timeline').scrollTop = Number(event.currentTarget.value);
+  const input = event.currentTarget;
+  el('timeline').scrollTop = Number(input.max) - Number(input.value);
   syncTimelineThumb();
 });
 el('timeline-scroll').addEventListener('change', render);
@@ -510,17 +511,25 @@ async function refresh() {
     el('connect-error').hidden = true;
     if (body !== state.lastResponse) {
       const data = JSON.parse(body);
+      const firstRows = !rows().length && data.rows.length > 0;
       const oldLatest = rows().at(-1)?.seq;
       state.data = data;
       state.lastResponse = body;
       const latest = rows().at(-1);
       const marker = selectedMarker();
+      const startAtOldest = firstRows && data.mode !== 'live' && !marker;
+      if (startAtOldest) state.following = false;
       if (marker && marker.row_seq !== state.selected) {
         state.selected = marker.row_seq;
       } else if (!marker && (!selectedRow() || (state.following && latest?.seq !== oldLatest))) {
         choose(data.mode === 'live' ? latest : (state.following ? latest : rows()[0]));
       }
       render();
+      if (startAtOldest) {
+        const timeline = el('timeline');
+        timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight;
+        syncTimelineThumb();
+      }
     } else {
       el('connection').dataset.mode = state.data.mode;
       el('connection').textContent = nameOf(state.data.mode);
