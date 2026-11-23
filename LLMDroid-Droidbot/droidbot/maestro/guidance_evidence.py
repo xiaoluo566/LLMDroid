@@ -1,11 +1,42 @@
 """Read exploration evidence without changing the UTG or autonomous policy."""
 from dataclasses import dataclass, replace
+import re
 
 from .android_arrival import anchor_problem, candidate_origin
-from .android_bridge import _NATIVE_ACTIONS, _declared_actions, _package_name, _widget_bindings
+from .android_bridge import (
+    _NATIVE_ACTIONS, _ancestor_ids, _declared_actions, _native_events_by_view,
+    _package_name, _text, _widget_bindings,
+)
 from .goal_selection import (bound_single_step, is_navigation_function, navigation_action_key,
                              step_binding)
 from .schemas import ActionKind
+
+
+_FOLLOW_UP_LIMIT = 3
+_FURNITURE_GROUPS = {
+    'bottom bar', 'bottom navigation', 'bottom navigation view', 'navigation bar',
+    'tab bar', 'tab layout', 'tab strip', 'date picker', 'calendar view', 'picker container',
+    'day picker view', 'month view', 'year picker view',
+}
+_FURNITURE_CONTROLS = {
+    'back', 'back button', 'go back', 'navigate up', 'home as up', '返回', '返回上一级',
+    'touch outside', 'fab menu scrim', 'scrim', 'scroll bar', 'scrollbar',
+    'today button', 'schedule time line', 'schedule part of day', 'schedule day header',
+}
+_PICKER_ITEM = re.compile(
+    r'(?:(?:start|end|next|prev|previous|current) )?(?:year|month|day)'
+    r'(?: (?:button|text|header|label|field))?$'
+)
+_GENERIC_NAMES = {'', 'button', 'control', 'content', 'item', 'label', 'input', 'field', 'text'}
+_CONTAINER_SUFFIXES = {'container', 'layout', 'view', 'wrapper', 'scrim', 'backdrop', 'scroll', 'header'}
+
+
+@dataclass(frozen=True)
+class FollowUpAction:
+    kind: ActionKind
+    widget_id: str
+    resource_id: str
+    label: str
 
 
 @dataclass(frozen=True)
@@ -14,11 +45,12 @@ class GuidanceEvidence:
     untried_destination_actions: int | None = None
     cross_state_history: bool = False
     historical_navigation_noop: bool = False
+    follow_up_actions: tuple[FollowUpAction, ...] = ()
 
     def priority(self, verified):
         if verified:
             return 5
-        if self.untried_destination_actions:
+        if self.follow_up_actions:
             return 0
         if self.anchor_history == 'untried':
             return 1
@@ -157,14 +189,67 @@ def live_navigation_matches(candidate, page, controls):
     return anchor_problem(candidate, page, ((ActionKind.CLICK, candidate.target_widget_id),)) is None
 
 
-def _destination_count(state, attempted):
+def _control_name(value):
+    return ' '.join(re.sub(r'[^\w]+|_+', ' ', re.sub(
+        r'(?<=[a-z0-9])(?=[A-Z])', ' ', value or '')).casefold().split())
+
+
+def _resource_name(view):
+    return _control_name(_text(view, 'resource_id').rpartition('/')[2])
+
+
+def _furniture(view):
+    return (_resource_name(view) in _FURNITURE_GROUPS
+            or _control_name(_text(view, 'class').rpartition('.')[2]) in _FURNITURE_GROUPS)
+
+
+def _follow_up(state, widget, view, kind, views_by_id):
+    resource = widget.resource_id
+    package, _, identifier = (resource or '').partition(':id/')
+    if not (package and identifier and package == _package_name(state)):
+        return None
+    name = _resource_name(view)
+    if (name in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(name) or _furniture(view)
+            or any(_furniture(views_by_id[parent]) for parent in _ancestor_ids(view, views_by_id))):
+        return None
+    description = _text(view, 'content_description')
+    # An editable value can contain previously entered data. Use its hint or resource name.
+    label = ' '.join((description if view.get('editable') else widget.text or description).split())
+    normalized_label = _control_name(label)
+    if normalized_label in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(normalized_label):
+        return None
+    if normalized_label in _GENERIC_NAMES or not any(char.isalpha() for char in normalized_label):
+        label = ''
+    if not label and (name in _GENERIC_NAMES or name.rsplit(' ', 1)[-1] in _CONTAINER_SUFFIXES
+                      or not any(char.isalpha() for char in name)):
+        return None
+    action = FollowUpAction(kind, widget.widget_id, resource, (label or name)[:80])
+    return (not label, action.label.casefold(), action.widget_id), action
+
+
+def _destination_actions(state, attempted):
     try:
         bindings = tuple(_widget_bindings(state, live=True))
     except OSError:
-        return None
-    return len({key for widget, view in bindings
-                for kind in _declared_actions(view).intersection(widget.allowed_actions)
-                if (key := _family_action(state, view, kind)) and key not in attempted})
+        return None, {}
+    native = _native_events_by_view(state)
+    views_by_id = {view['temp_id']: view for view in state.views if type(view.get('temp_id')) is int}
+    raw_actions, named_actions = set(), {}
+    for widget, view in bindings:
+        untried = {key for kind in _declared_actions(view).intersection(widget.allowed_actions)
+                   if (key := _family_action(state, view, kind)) and key not in attempted}
+        raw_actions.update(untried)
+        if native is None:
+            continue
+        kinds = {key[-1] for key in untried}.intersection(native.get(id(view), ()))
+        kind = ActionKind.TEXT if view.get('editable') else ActionKind.CLICK
+        if kind not in kinds or (example := _follow_up(state, widget, view, kind, views_by_id)) is None:
+            continue
+        rank, action = example
+        prior = named_actions.get(action.resource_id)
+        if prior is None or rank < prior[0]:
+            named_actions[action.resource_id] = example
+    return len(raw_actions), {resource: example[1] for resource, example in named_actions.items()}
 
 
 def _exact_destinations(utg, state, events, text_origins):
@@ -177,12 +262,18 @@ def _exact_destinations(utg, state, events, text_origins):
 
 
 def _remaining_actions(utg, reached, attempted, destinations):
+    states = [utg.G.nodes[node]['state'] for node in reached]
+    families = {(state.foreground_activity, getattr(state, 'structure_str', None)) for state in states}
+    if len(families) != 1 or not next(iter(families))[1]:
+        return None
     for node in reached:
         if node not in destinations:
-            destinations[node] = _destination_count(utg.G.nodes[node]['state'], attempted)
-    counts = tuple(destinations[node] for node in reached)
+            destinations[node] = _destination_actions(utg.G.nodes[node]['state'], attempted)
+    counts, examples = zip(*(destinations[node] for node in reached))
     best = max((count for count in counts if count is not None), default=None)
-    return None if best == 0 and None in counts else best
+    consistent = set(examples[0].values()).intersection(*(row.values() for row in examples[1:]))
+    ordered = sorted(consistent, key=lambda action: action.resource_id)
+    return (None if best == 0 and None in counts else best), tuple(ordered[:_FOLLOW_UP_LIMIT])
 
 
 def _related_navigation(utg, state, event, history, attempted, destinations):
@@ -190,13 +281,14 @@ def _related_navigation(utg, state, event, history, attempted, destinations):
     origins = [nodes for origin, nodes in runs.items() if origin != state.state_str]
     if not origins:
         return GuidanceEvidence('untried')
-    reached = set().union(*origins)
-    pages = [utg.G.nodes[node]['state'] for node in reached]
-    families = {(page.foreground_activity, getattr(page, 'structure_str', None)) for page in pages}
-    if len(families) != 1:
+    if not all(origins):
         return GuidanceEvidence('attempted', cross_state_history=True)
-    return GuidanceEvidence('observed_transition', _remaining_actions(utg, reached, attempted, destinations),
-                            cross_state_history=True)
+    remaining = _remaining_actions(utg, set().union(*origins), attempted, destinations)
+    if remaining is None:
+        return GuidanceEvidence('attempted', cross_state_history=True)
+    count, follow_ups = remaining
+    return GuidanceEvidence('observed_transition', count, cross_state_history=True,
+                            follow_up_actions=follow_ups)
 
 
 def _candidate_evidence(utg, candidate, source, attempted, text_attempts, history, destinations):
@@ -209,7 +301,8 @@ def _candidate_evidence(utg, candidate, source, attempted, text_attempts, histor
     text_origins = {key for event in events if (key := _text_origin(state, event))}
     reached = _exact_destinations(utg, state, events, text_origins)
     if reached:
-        return GuidanceEvidence('observed_transition', _remaining_actions(utg, reached, attempted, destinations))
+        count, follow_ups = _remaining_actions(utg, reached, attempted, destinations) or (None, ())
+        return GuidanceEvidence('observed_transition', count, follow_up_actions=follow_ups)
     if len(events) == 1 and is_navigation_function(candidate.function):
         event, = events
         if (_navigation_anchor(state, event) is not None and event.view.get('widget') is source.widget
@@ -248,7 +341,10 @@ def read_guidance_evidence(utg, candidates, sources):
 
 def guidance_shortlist(candidates, summaries, limit=5):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
-    if any(s['exploration_priority'] <= 2 for _, s in ranked):
+    best_score = max((s['coverage_score'] for _, s in ranked), default=0)
+    if best_score > 0:
+        ranked = [(c, s) for c, s in ranked if s['coverage_score'] == best_score]
+    elif any(s['exploration_priority'] <= 2 for _, s in ranked):
         ranked = [(c, s) for c, s in ranked if s['exploration_priority'] <= 2]
     chosen, clusters = [], set()
     navigation_count = 0

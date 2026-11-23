@@ -255,6 +255,58 @@ class TestCompactGuidance:
         assert [c['candidate_id'] for c in candidates] == ['c7']
         assert candidates[0]['anchor_history'] == 'untried'
 
+    def test_raw_action_count_alone_does_not_displace_untried_function(self):
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        old, live = self.candidate(1, 'schedule', 'Navigate to Schedule')
+        new, _ = self.candidate(2, 'tag', 'Create tag')
+        self.utg.maestro_route_costs = lambda: {2: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        evidence = {'c1': GuidanceEvidence('observed_transition', 37),
+                    'c2': GuidanceEvidence('untried')}
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((old, new), live) == new
+
+        assert [item['candidate_id'] for item in self.backend.requests[-1].payload['candidates']] == ['c2']
+
+    @pytest.mark.parametrize('near_route, offered', [(1, ['c2']), (2, ['c2', 'c3'])])
+    def test_only_best_observed_follow_up_yield_is_offered(self, near_route, offered):
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        shallow, live = self.candidate(1, 'schedule', 'Navigate to Schedule')
+        near, _ = self.candidate(2, 'log', 'Navigate to Log')
+        far, _ = self.candidate(3, 'records', 'Navigate to Records')
+        self.utg.maestro_route_costs = lambda: {2: near_route, 3: 5}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        create = FollowUpAction(kind=ActionKind.CLICK, widget_id='w1',
+                                resource_id='example.app:id/create_tag', label='Create tag')
+        search = FollowUpAction(kind=ActionKind.TEXT, widget_id='w2',
+                                resource_id='example.app:id/tag_search', label='Search tags')
+        evidence = {'c1': GuidanceEvidence('observed_transition', 37),
+                    'c2': GuidanceEvidence('observed_transition', 1, follow_up_actions=(create,)),
+                    'c3': GuidanceEvidence('observed_transition', 2, cross_state_history=True,
+                                           follow_up_actions=(create, search))}
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((shallow, near, far), live) == near
+
+        items = self.backend.requests[-1].payload['candidates']
+        assert [item['candidate_id'] for item in items] == offered
+        trigger = next(row for row in self.case.trace() if row['event'] == 'low_growth')
+        assert trigger['coverage_candidate_count'] == 2
+        assert items[0]['coverage_score'] == 1 / (near_route + 1)
+        assert items[0]['follow_up_actions'] == [
+            {'kind': 'CLICK', 'resource_id': create.resource_id, 'label': create.label}]
+        if near_route == 1:
+            with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+                self.runtime.block_navigation('utg_paths_exhausted')
+                assert self.runtime.claim_guidance_retry()
+                self.backend.responses['goal_selection'] = {'candidate_id': 'c3'}
+                assert self.select((shallow, near, far), live, retry=True) == far
+            assert [item['candidate_id'] for item in self.backend.requests[-1].payload['candidates']] == ['c3']
+
     def test_planner_distinguishes_an_unknown_destination_from_exhausted_known_destination(self):
         from maestro.guidance_evidence import GuidanceEvidence
 
@@ -273,6 +325,33 @@ class TestCompactGuidance:
         assert [c['untried_destination_actions'] for c in offered] == [None, 0]
         assert [c['cross_state_history'] for c in offered] == [True, False]
         assert 'null' in self.backend.requests[-1].payload['instruction']
+
+    @pytest.mark.parametrize('arrived', (False, True))
+    def test_failed_best_route_yields_in_next_window_unless_anchor_is_live(self, arrived):
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        first, first_page = self.candidate(1, 'log', 'Navigate to Log')
+        backup, current = self.candidate(2, 'search', 'Search records')
+        self.utg.maestro_route_costs = lambda: {1: 1, 2: 2}
+        action = FollowUpAction(ActionKind.CLICK, 'w1', 'example.app:id/create_tag', 'Create tag')
+        evidence = {'c1': GuidanceEvidence('observed_transition', 1, follow_up_actions=(action,)),
+                    'c2': GuidanceEvidence('untried')}
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+            assert self.select((first, backup), current) == first
+            self.runtime.block_navigation('utg_paths_exhausted')
+
+            expected = first if arrived else backup
+            self.backend.responses['goal_selection'] = {'candidate_id': expected.candidate_id}
+            assert self.select((first, backup), first_page if arrived else current) == expected
+            assert [item['candidate_id'] for item in self.backend.requests[-1].payload['candidates']] == [
+                expected.candidate_id]
+
+            self.runtime.finish('UNKNOWN', 'test fixture ended', mark_attempted=False)
+            self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+            assert self.select((first, backup), current) == first
 
     def test_navigation_quota_preserves_distinct_function_and_cluster_slots(self):
         from dataclasses import replace

@@ -225,3 +225,132 @@ def test_unreadable_destination_does_not_count_as_observed_zero(tmp_path):
 
     assert evidence.anchor_history == 'observed_transition'
     assert evidence.untried_destination_actions is None
+
+
+def test_follow_up_actions_report_named_native_controls_amid_raw_furniture():
+    current = event('log')
+    source = state('home', 'main', [current])
+    field = event('activity_title', 'INPUT')
+    field.view.update(text='previously entered value', content_description='Activity title')
+    create = event('create_note')
+    repeated = event('create_note')
+    repeated.view.update(text='New note')
+    attempted = event('edit_item')
+    tab = event('schedule_button')
+    tab.view.update(temp_id=3, parent=2)
+    picker = event('start_year')
+    picker.view.update(text='2026')
+    backdrop = event('touch_outside')
+    scrollbar = event('results_container')
+    scrollbar.view.update(scrollable=True)
+    system_button = event('allow_permission')
+    system_button.view.update(resource_id='android:id/allow_permission')
+    fallback = event('shown_as_clickable', 'LONG_CLICK')
+    fallback.view.update(clickable=True)
+    destination = state('log page', 'logs', [field, create, repeated, attempted, tab, picker,
+                                           backdrop, scrollbar, system_button, fallback])
+    destination.views += ({'temp_id': 2, 'resource_id': 'app:id/bottom_bar'},)
+    history = state('earlier log', 'logs', [attempted])
+    utg = observed_history(source, [(source, current, destination), (history, attempted, history)])
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+    examples = [(action.kind, action.resource_id, action.label) for action in evidence.follow_up_actions]
+
+    assert evidence.untried_destination_actions > len(examples)
+    assert examples == [(ActionKind.TEXT, 'app:id/activity_title', 'Activity title'),
+                        (ActionKind.CLICK, 'app:id/create_note', 'New note')]
+    assert len({action.widget_id for action in evidence.follow_up_actions}) == 2
+
+
+def test_without_a_native_inventory_only_legacy_raw_count_is_available():
+    current = event('log')
+    source = state('home', 'main', [current])
+    destination = state('log page', 'logs', [event('create_note')])
+    del destination.get_possible_input
+    utg = observed_history(source, [(source, current, destination)])
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert evidence.untried_destination_actions == 1
+    assert evidence.follow_up_actions == ()
+
+
+def test_text_values_and_unqualified_ids_do_not_turn_into_follow_up_clicks():
+    current = event('log')
+    source = state('home', 'main', [current])
+    title = event('title', 'INPUT')
+    title.view.update(clickable=True, text='pre-existing user value')
+    focus = event('title')
+    focus.view = title.view
+    unqualified = event('unqualified')
+    unqualified.view.update(resource_id='app')
+    destination = state('log page', 'logs', [title, focus, unqualified])
+    before = state('another log', 'logs', [title])
+    utg = observed_history(source, [(source, current, destination), (before, title, before)])
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert evidence.untried_destination_actions == 2
+    assert evidence.follow_up_actions == ()
+
+
+@pytest.mark.parametrize('cross_state', (False, True))
+def test_novel_follow_up_requires_consistent_destination_evidence(cross_state):
+    current, previous = event('log'), event('log')
+    source = state('home', 'main', [current])
+    origin = state('earlier home', 'previous main', [previous]) if cross_state else source
+    click = previous if cross_state else current
+    left = state('left log', 'logs', [event('create_note'), event('open_editor')])
+    right = state('right log', 'logs', [event('create_note'), event('delete_note')])
+    def read():
+        return read_guidance_evidence(
+            observed_history(source, [(origin, click, left), (origin, click, right)]),
+            (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    evidence = read()
+
+    assert evidence.cross_state_history is cross_state
+    assert [action.resource_id for action in evidence.follow_up_actions] == ['app:id/create_note']
+    assert evidence.untried_destination_actions == 2
+
+    right.structure_str = 'a different destination family'
+    conflict = read()
+
+    assert conflict.follow_up_actions == ()
+    assert conflict.untried_destination_actions is None
+
+
+def test_cross_state_follow_up_rejects_history_with_a_known_noop():
+    current, observed, ineffective = (event('log') for _ in range(3))
+    source = state('current home', 'main', [current])
+    prior = state('other home', 'main', [observed])
+    stalled = state('stalled home', 'main', [ineffective])
+    destination = state('log page', 'logs', [event('create_note')])
+    utg = observed_history(source, [(prior, observed, destination), (stalled, ineffective, stalled)])
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert evidence.anchor_history == 'attempted'
+    assert evidence.cross_state_history is True
+    assert evidence.untried_destination_actions is None
+    assert evidence.follow_up_actions == ()
+
+
+def test_concrete_follow_up_examples_are_bounded_and_stable():
+    current = event('log')
+    source = state('home', 'main', [current])
+    buttons = [event(f'create_item_{index}') for index in range(12)]
+    destination = state('log page', 'logs', list(reversed(buttons)))
+
+    def read():
+        return read_guidance_evidence(
+            observed_history(source, [(source, current, destination)]),
+            (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    first = read()
+    destination = state('log page', 'logs', buttons)
+    second = read()
+
+    assert first.untried_destination_actions == second.untried_destination_actions == 12
+    assert len(first.follow_up_actions) == 3
+    assert first.follow_up_actions == second.follow_up_actions

@@ -113,6 +113,8 @@ class AndroidRuntime:
         self._guidance_retry_used = False
         self._guidance_retry_reason = None
         self._guidance_excluded = frozenset()
+        self._failed_guidance_routes = frozenset()
+        self._recent_failed_guidance_routes = frozenset()
         self._verified_functions = frozenset()
         self._unavailable_targets = {}
         self.goal_contract = None
@@ -154,6 +156,8 @@ class AndroidRuntime:
             self._guidance_budget = Budget() if compact else None
             self._guidance_retry_used = False
             self._guidance_excluded = frozenset()
+            self._recent_failed_guidance_routes = self._failed_guidance_routes
+            self._failed_guidance_routes = frozenset()
         self._guidance_retry_reason = None
         pool = read_candidate_pool(self.run_id, utg, self.app.package_name, clusters)
         candidates = tuple(candidate for candidate in pool.candidates
@@ -186,7 +190,10 @@ class AndroidRuntime:
                            function=candidate.function, state_id=page.state_id,
                            target_widget_id=candidate.target_widget_id, counted_as_success=False)
             candidates = tuple(c for c in candidates if c not in satisfied)
+        coverage_candidate_count = 0
         if compact and not ambiguous_ids:
+            coverage_candidate_count = sum(summaries[c.candidate_id]['coverage_score'] > 0
+                                           for c in candidates)
             summaries = guidance_shortlist(candidates, summaries)
             candidates = tuple(c for c, _ in summaries)
         self.canary_fired = self.canary
@@ -195,6 +202,7 @@ class AndroidRuntime:
                    candidate_count=len(candidates), grounded_candidate_count=grounded_count,
                    guidance_candidate_count=len(pool.functions),
                    deduplicated_candidate_count=deduplicated_count,
+                   coverage_candidate_count=coverage_candidate_count,
                    deferred_candidates=deferred,
                    route_rejections=route_rejections,
                    duplicate_candidates=[{'discarded_candidate_id': discarded.candidate_id,
@@ -254,9 +262,10 @@ class AndroidRuntime:
             problem = anchor_problem(candidate, page, operations) if present else None
             cost = 0 if present else costs.get(state_id)
             value = evidence.get(candidate.candidate_id, GuidanceEvidence())
+            key = navigation_action_key(candidate) or candidate_origin(candidate)
             if not present and value.historical_navigation_noop:
                 problem = _HISTORICAL_NAVIGATION_NOOP
-            if (navigation_action_key(candidate) or candidate_origin(candidate)) in self._guidance_excluded:
+            if key in self._guidance_excluded:
                 problem = 'failed_in_guidance'
             if problem or cost is None:
                 rejected.append({'candidate_id': candidate.candidate_id,
@@ -264,7 +273,10 @@ class AndroidRuntime:
                 continue
             anchor = next(w for w in candidate.widgets if w.widget_id == candidate.target_widget_id)
             verified = verification_key(candidate) in self._verified_functions
-            priority = value.priority(verified)
+            recent_route_failure = not present and key in self._recent_failed_guidance_routes
+            priority = value.priority(verified or recent_route_failure)
+            follow_up = value.follow_up_actions
+            score = 0 if verified or recent_route_failure else len(follow_up) / (cost + 1)
             summaries[candidate.candidate_id] = {
                 'candidate_id': candidate.candidate_id, 'function': candidate.function[:240],
                 'source_rank': rank, 'route_actions': cost, 'current_page': present,
@@ -272,12 +284,16 @@ class AndroidRuntime:
                 'cross_state_history': value.cross_state_history,
                 'untried_destination_actions': value.untried_destination_actions,
                 'exploration_priority': priority,
+                'recent_route_failure': recent_route_failure,
+                'coverage_score': score,
+                'follow_up_actions': [{'kind': action.kind.value, 'resource_id': action.resource_id,
+                                       'label': action.label} for action in follow_up],
                 'anchor': {'id': anchor.widget_id, 'type': anchor.widget_type,
                            'text': anchor.text[:120], 'resource_id': anchor.resource_id,
                            'supported_actions': [kind.value for kind in anchor.allowed_actions]},
             }
-            ranked.append((priority, cost, rank, candidate))
-        return tuple(candidate for _, _, _, candidate in sorted(ranked)), summaries, rejected
+            ranked.append((-score, priority, cost, rank, candidate))
+        return tuple(candidate for _, _, _, _, candidate in sorted(ranked)), summaries, rejected
 
     def _choose_guidance(self, summaries):
         choice = self.selector.choose_guidance(self.run_id, summaries, self._guidance_budget,
@@ -376,7 +392,10 @@ class AndroidRuntime:
             if (self._guidance_budget is not None and
                     (self.state is None or not self.state.observed_action_ids)):
                 self._guidance_budget = self.state.budget if self.state else self._guidance_budget
-                self._guidance_excluded |= {navigation_action_key(self.candidate) or origin}
+                key = navigation_action_key(self.candidate) or origin
+                self._guidance_excluded |= {key}
+                if reason == 'utg_paths_exhausted':
+                    self._failed_guidance_routes |= {key}
                 self._guidance_retry_reason = reason
         self.finish('BLOCKED', reason, mark_attempted=False)
 
