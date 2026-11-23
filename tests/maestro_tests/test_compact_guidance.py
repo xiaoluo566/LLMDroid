@@ -326,6 +326,69 @@ class TestCompactGuidance:
         assert [c['cross_state_history'] for c in offered] == [True, False]
         assert 'null' in self.backend.requests[-1].payload['instruction']
 
+    @pytest.mark.parametrize('has_observed', [True, False])
+    def test_one_grounded_first_entry_with_unknown_destination_gets_a_slot(self, has_observed):
+        from dataclasses import replace
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        observed, live = self.candidate(1, 'schedule', 'Navigate to Schedule')
+        near, _ = self.candidate(2, 'timer', 'Navigate to Timer')
+        far, _ = self.candidate(3, 'note', 'Navigate to Note')
+        attempted, _ = self.candidate(4, 'misc', 'Navigate to Misc')
+        transient, _ = self.candidate(5, 'dismiss', 'Dismiss tutorial')
+        near, far, attempted = tuple(
+            replace(c, navigation_identity=('app/.Main', f'app:id/{name}', ('native',)))
+            for c, name in ((near, 'timer'), (far, 'note'), (attempted, 'misc')))
+        self.utg.maestro_route_costs = lambda: {2: 2, 3: 4, 4: 1, 5: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        later = FollowUpAction(ActionKind.CLICK, 'w1', 'app:id/plan', 'Plan activity')
+        evidence = {'c1': GuidanceEvidence('observed_transition', 9,
+                                           follow_up_actions=(later,) if has_observed else ()),
+                    'c2': GuidanceEvidence('untried'), 'c3': GuidanceEvidence('untried'),
+                    'c4': GuidanceEvidence('attempted'), 'c5': GuidanceEvidence('untried')}
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((observed, near, far, attempted, transient), live) == near
+
+        items = self.backend.requests[-1].payload['candidates']
+        offered = [item['candidate_id'] for item in items]
+        assert offered == (['c1', 'c2'] if has_observed else ['c2', 'c5', 'c3'])
+        assert [item['candidate_id'] for item in items if item['first_entry']] == (
+            ['c2'] if has_observed else ['c2', 'c3'])
+        first_entry = next(item for item in items if item['candidate_id'] == 'c2')
+        assert first_entry['untried_destination_actions'] is None
+        assert first_entry['coverage_score'] == 0 and first_entry['follow_up_actions'] == []
+        trigger = next(row for row in self.case.trace() if row['event'] == 'low_growth')
+        assert trigger['first_entry_candidate_count'] == 2
+        assert trigger['coverage_candidate_count'] == int(has_observed)
+
+    def test_mixed_history_stays_available_behind_equally_scored_consistent_history(self):
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        mixed, _ = self.candidate(1, 'schedule', 'Navigate to Schedule')
+        consistent, _ = self.candidate(2, 'log', 'Navigate to Log')
+        _, live = self.candidate(3, 'other', 'Other')
+        self.utg.maestro_route_costs = lambda: {1: 2, 2: 2}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        follow_up = (FollowUpAction(ActionKind.CLICK, 'w1', 'app:id/plan', 'Plan activity'),)
+        evidence = {
+            'c1': GuidanceEvidence('observed_transition', 1, cross_state_history=True,
+                                  follow_up_actions=follow_up, navigation_success_origins=1,
+                                  navigation_no_transition_origins=3),
+            'c2': GuidanceEvidence('observed_transition', 1, cross_state_history=True,
+                                  follow_up_actions=follow_up, navigation_success_origins=1),
+        }
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((mixed, consistent), live) == consistent
+
+        items = self.backend.requests[-1].payload['candidates']
+        assert [item['candidate_id'] for item in items] == ['c2', 'c1']
+        assert items[1]['navigation_success_origins'] == 1
+        assert items[1]['navigation_no_transition_origins'] == 3
+
     @pytest.mark.parametrize('arrived', (False, True))
     def test_failed_best_route_yields_in_next_window_unless_anchor_is_live(self, arrived):
         from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence

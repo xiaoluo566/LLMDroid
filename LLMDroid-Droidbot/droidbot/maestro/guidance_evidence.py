@@ -46,6 +46,8 @@ class GuidanceEvidence:
     cross_state_history: bool = False
     historical_navigation_noop: bool = False
     follow_up_actions: tuple[FollowUpAction, ...] = ()
+    navigation_success_origins: int = 0
+    navigation_no_transition_origins: int = 0
 
     def priority(self, verified):
         if verified:
@@ -281,14 +283,18 @@ def _related_navigation(utg, state, event, history, attempted, destinations):
     origins = [nodes for origin, nodes in runs.items() if origin != state.state_str]
     if not origins:
         return GuidanceEvidence('untried')
-    if not all(origins):
-        return GuidanceEvidence('attempted', cross_state_history=True)
-    remaining = _remaining_actions(utg, set().union(*origins), attempted, destinations)
+    successful = [nodes for nodes in origins if nodes]
+    evidence = GuidanceEvidence('attempted', cross_state_history=True,
+                                navigation_success_origins=len(successful),
+                                navigation_no_transition_origins=len(origins) - len(successful))
+    if not successful:
+        return evidence
+    remaining = _remaining_actions(utg, set().union(*successful), attempted, destinations)
     if remaining is None:
-        return GuidanceEvidence('attempted', cross_state_history=True)
+        return evidence
     count, follow_ups = remaining
-    return GuidanceEvidence('observed_transition', count, cross_state_history=True,
-                            follow_up_actions=follow_ups)
+    return replace(evidence, anchor_history='observed_transition', untried_destination_actions=count,
+                   follow_up_actions=follow_ups)
 
 
 def _candidate_evidence(utg, candidate, source, attempted, text_attempts, history, destinations):
@@ -341,22 +347,35 @@ def read_guidance_evidence(utg, candidates, sources):
 
 def guidance_shortlist(candidates, summaries, limit=5):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
+    first_entry = next((item for item in ranked if item[1]['first_entry']), None)
     best_score = max((s['coverage_score'] for _, s in ranked), default=0)
+    chosen, reserved = [], None
     if best_score > 0:
         ranked = [(c, s) for c, s in ranked if s['coverage_score'] == best_score]
-    elif any(s['exploration_priority'] <= 2 for _, s in ranked):
-        ranked = [(c, s) for c, s in ranked if s['exploration_priority'] <= 2]
-    chosen, clusters = [], set()
-    navigation_count = 0
+        if first_entry is not None and limit > 1:
+            reserved = first_entry
+            limit -= 1
+    else:
+        if any(s['exploration_priority'] <= 2 for _, s in ranked):
+            ranked = [(c, s) for c, s in ranked if s['exploration_priority'] <= 2]
+        if first_entry is not None and limit > 0:
+            ranked.remove(first_entry)
+            chosen.append(first_entry)
+    clusters = {candidate.target_cluster_id for candidate, _ in chosen}
+    navigation_count = len(chosen)
     while ranked and len(chosen) < limit:
         preserve_non_navigation = navigation_count >= 2 and any(
             not is_navigation_function(c.function) for c, _ in ranked)
         eligible = (i for i, (c, _) in enumerate(ranked)
                     if not preserve_non_navigation or not is_navigation_function(c.function))
         best = min(eligible, key=lambda i: (
-            ranked[i][1]['exploration_priority'], ranked[i][0].target_cluster_id in clusters, i))
+            ranked[i][1]['exploration_priority'],
+            ranked[i][1]['navigation_no_transition_origins'] > 0,
+            ranked[i][0].target_cluster_id in clusters, i))
         candidate, summary = ranked.pop(best)
         chosen.append((candidate, summary))
         clusters.add(candidate.target_cluster_id)
         navigation_count += is_navigation_function(candidate.function)
+    if reserved is not None:
+        chosen.append(reserved)
     return tuple(chosen)

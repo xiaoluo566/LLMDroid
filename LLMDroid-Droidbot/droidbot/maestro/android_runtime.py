@@ -190,10 +190,12 @@ class AndroidRuntime:
                            function=candidate.function, state_id=page.state_id,
                            target_widget_id=candidate.target_widget_id, counted_as_success=False)
             candidates = tuple(c for c in candidates if c not in satisfied)
-        coverage_candidate_count = 0
+        coverage_candidate_count = first_entry_candidate_count = 0
         if compact and not ambiguous_ids:
             coverage_candidate_count = sum(summaries[c.candidate_id]['coverage_score'] > 0
                                            for c in candidates)
+            first_entry_candidate_count = sum(summaries[c.candidate_id]['first_entry']
+                                              for c in candidates)
             summaries = guidance_shortlist(candidates, summaries)
             candidates = tuple(c for c, _ in summaries)
         self.canary_fired = self.canary
@@ -203,6 +205,7 @@ class AndroidRuntime:
                    guidance_candidate_count=len(pool.functions),
                    deduplicated_candidate_count=deduplicated_count,
                    coverage_candidate_count=coverage_candidate_count,
+                   first_entry_candidate_count=first_entry_candidate_count,
                    deferred_candidates=deferred,
                    route_rejections=route_rejections,
                    duplicate_candidates=[{'discarded_candidate_id': discarded.candidate_id,
@@ -262,7 +265,8 @@ class AndroidRuntime:
             problem = anchor_problem(candidate, page, operations) if present else None
             cost = 0 if present else costs.get(state_id)
             value = evidence.get(candidate.candidate_id, GuidanceEvidence())
-            key = navigation_action_key(candidate) or candidate_origin(candidate)
+            navigation_key = navigation_action_key(candidate)
+            key = navigation_key or candidate_origin(candidate)
             if not present and value.historical_navigation_noop:
                 problem = _HISTORICAL_NAVIGATION_NOOP
             if key in self._guidance_excluded:
@@ -274,18 +278,23 @@ class AndroidRuntime:
             anchor = next(w for w in candidate.widgets if w.widget_id == candidate.target_widget_id)
             verified = verification_key(candidate) in self._verified_functions
             recent_route_failure = not present and key in self._recent_failed_guidance_routes
-            priority = value.priority(verified or recent_route_failure)
+            deprioritized = verified or recent_route_failure
+            priority = value.priority(deprioritized)
             follow_up = value.follow_up_actions
-            score = 0 if verified or recent_route_failure else len(follow_up) / (cost + 1)
+            score = 0 if deprioritized else len(follow_up) / (cost + 1)
+            first_entry = bool(navigation_key and not deprioritized and value.anchor_history == 'untried')
             summaries[candidate.candidate_id] = {
                 'candidate_id': candidate.candidate_id, 'function': candidate.function[:240],
                 'source_rank': rank, 'route_actions': cost, 'current_page': present,
                 'anchor_history': value.anchor_history, 'goal_verified': verified,
                 'cross_state_history': value.cross_state_history,
+                'navigation_success_origins': value.navigation_success_origins,
+                'navigation_no_transition_origins': value.navigation_no_transition_origins,
                 'untried_destination_actions': value.untried_destination_actions,
                 'exploration_priority': priority,
                 'recent_route_failure': recent_route_failure,
                 'coverage_score': score,
+                'first_entry': first_entry,
                 'follow_up_actions': [{'kind': action.kind.value, 'resource_id': action.resource_id,
                                        'label': action.label} for action in follow_up],
                 'anchor': {'id': anchor.widget_id, 'type': anchor.widget_type,

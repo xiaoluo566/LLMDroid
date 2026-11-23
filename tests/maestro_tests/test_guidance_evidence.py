@@ -173,6 +173,9 @@ def test_navigation_without_a_reliable_historical_destination_has_unknown_novelt
     assert evidence.anchor_history == 'attempted'
     assert evidence.cross_state_history is True
     assert evidence.untried_destination_actions is None
+    successful = int(variant == 'conflicting_destinations')
+    assert evidence.navigation_success_origins == successful
+    assert evidence.navigation_no_transition_origins == 1 - successful
 
 
 @pytest.mark.parametrize('variant', ('gesture', 'other_activity', 'other_signature', 'different_label',
@@ -320,20 +323,32 @@ def test_novel_follow_up_requires_consistent_destination_evidence(cross_state):
     assert conflict.untried_destination_actions is None
 
 
-def test_cross_state_follow_up_rejects_history_with_a_known_noop():
-    current, observed, ineffective = (event('log') for _ in range(3))
-    source = state('current home', 'main', [current])
-    prior = state('other home', 'main', [observed])
-    stalled = state('stalled home', 'main', [ineffective])
-    destination = state('log page', 'logs', [event('create_note')])
-    utg = observed_history(source, [(prior, observed, destination), (stalled, ineffective, stalled)])
+def test_cross_state_follow_up_uses_valid_navigation_despite_other_origins_without_edges():
+    clicks = [event('schedule_button') for _ in range(4)]
+    source, prior, stalled, invalidated = (
+        state(name, 'main', [click])
+        for name, click in zip(('current', 'previous', 'no change', 'removed'), clicks)
+    )
+    schedule = state('schedule page', 'schedule', [event('plan_activity'), event('filter_button')])
+    stale_destination = state('invalidated observation', 'another structure', [event('exit')])
+    utg = observed_history(source, [
+        (prior, clicks[1], schedule),
+        (stalled, clicks[2], stalled),
+        (stalled, clicks[2], stalled),
+        (invalidated, clicks[3], stale_destination),
+    ], removed=(stale_destination.state_str,))
+    target = replace(candidate().widgets[0], text='Schedule', resource_id='app:id/schedule_button')
+    bound = replace(candidate(), function='navigate to Schedule', widgets=(target,))
 
-    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+    evidence = read_guidance_evidence(utg, (bound,), (GuidanceSource('c1', source, object()),))['c1']
 
-    assert evidence.anchor_history == 'attempted'
+    assert evidence.anchor_history == 'observed_transition'
     assert evidence.cross_state_history is True
-    assert evidence.untried_destination_actions is None
-    assert evidence.follow_up_actions == ()
+    assert evidence.untried_destination_actions == 2
+    assert [action.resource_id for action in evidence.follow_up_actions] == [
+        'app:id/filter_button', 'app:id/plan_activity']
+    assert evidence.navigation_success_origins == 1
+    assert evidence.navigation_no_transition_origins == 2
 
 
 def test_concrete_follow_up_examples_are_bounded_and_stable():
