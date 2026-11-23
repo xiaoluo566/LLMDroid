@@ -13,9 +13,10 @@ from .android_oracle import AndroidOracle, ModelAndroidOracle, assess
 from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_observation
 from .goal_agent import GoalObservation, ModelGoalOracle
 from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_single_step,
-                             candidate_is_already_satisfied, deduplicate_candidates, step_binding)
-from .guidance_evidence import (GuidanceEvidence, guidance_shortlist, read_guidance_evidence,
-                                verification_key)
+                             candidate_is_already_satisfied, deduplicate_candidates,
+                             navigation_action_key, step_binding)
+from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, guidance_shortlist,
+                               read_guidance_evidence, verification_key)
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
                           evaluate_goal, apply_goal_assessment)
 from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
@@ -150,6 +151,7 @@ class AndroidRuntime:
         pool = read_candidate_pool(self.run_id, utg, self.app.package_name, clusters)
         candidates = tuple(candidate for candidate in pool.candidates
                            if candidate.target_widget_id is not None)
+        candidates = attach_navigation_identities(candidates, pool.sources)
         grounded_count = len(candidates)
         source_ranks = {c.candidate_id: rank for rank, c in enumerate(candidates, 1)}
         ambiguous_ids = compact and len(source_ranks) != grounded_count
@@ -236,7 +238,7 @@ class AndroidRuntime:
             operations = (step_binding(step),) if step else ()
             problem = anchor_problem(candidate, page, operations) if present else None
             cost = 0 if present else costs.get(state_id)
-            if candidate_origin(candidate) in self._guidance_excluded:
+            if (navigation_action_key(candidate) or candidate_origin(candidate)) in self._guidance_excluded:
                 problem = 'failed_in_guidance'
             if problem or cost is None:
                 rejected.append({'candidate_id': candidate.candidate_id,
@@ -343,7 +345,7 @@ class AndroidRuntime:
             if (self._guidance_budget is not None and
                     (self.state is None or not self.state.observed_action_ids)):
                 self._guidance_budget = self.state.budget if self.state else self._guidance_budget
-                self._guidance_excluded |= {origin}
+                self._guidance_excluded |= {navigation_action_key(self.candidate) or origin}
                 self._guidance_retry_reason = reason
         self.finish('BLOCKED', reason, mark_attempted=False)
 

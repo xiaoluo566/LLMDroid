@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'LLMDroid-Droidbot' / 'droidbot'))
 from maestro.goal_selection import GoalCandidate
-from maestro.android_bridge import GuidanceSource
+from maestro.android_bridge import GuidanceSource, snapshot_from_device
 from maestro.guidance_evidence import read_guidance_evidence
 from maestro.schemas import ActionKind, WidgetSnapshot
 
@@ -34,6 +34,35 @@ def candidate():
                             supported_actions=(ActionKind.CLICK, ActionKind.LONG_PRESS))
     return GoalCandidate('run', 'c1', '1', 'navigate to Log', 'states/state_1.json', '1',
                          (target,), target.widget_id)
+
+
+def test_trusted_navigation_alias_identity_requires_a_unique_real_source_control():
+    from maestro.guidance_evidence import attach_navigation_identities, verification_key
+
+    click = event('log')
+    click.view['widget'] = object()
+    source = state('first page', 'source structure', [click])
+    bound = candidate()
+    source_rows = (GuidanceSource(bound.candidate_id, source, click.view['widget']),)
+    # Native source can be mapped to the exact recorded snapshot control.
+    source_widget = snapshot_from_device('run', 0, source).widgets[0]
+    bound = replace(bound, widgets=(source_widget,), target_widget_id=source_widget.widget_id)
+    (trusted,) = attach_navigation_identities((bound,), source_rows)
+    assert trusted.navigation_identity is not None
+    alias = replace(trusted, candidate_id='c2', state_id='2', function="navigate to 'Log' tab")
+    assert verification_key(trusted) == verification_key(alias)
+    assert verification_key(trusted) != verification_key(replace(alias, function='navigate to Control'))
+
+    source.views = (*source.views, dict(source.views[0]))
+    (ambiguous,) = attach_navigation_identities((bound,), source_rows)
+    assert ambiguous.navigation_identity is None
+
+
+def test_verified_navigation_cannot_regain_priority_from_native_action_count():
+    from maestro.guidance_evidence import GuidanceEvidence
+
+    repeated = GuidanceEvidence('observed_transition', 37)
+    assert repeated.priority(verified=True) == 5
 
 
 def test_destination_evidence_is_exact_and_content_variants_are_not_novel():

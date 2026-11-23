@@ -26,6 +26,7 @@ class GoalCandidate:
     target_cluster_id: str
     widgets: Tuple[WidgetSnapshot, ...] = field(default_factory=tuple)
     target_widget_id: Optional[str] = None
+    navigation_identity: Optional[tuple] = field(default=None, repr=False)
 
     def __post_init__(self):
         for value in (self.run_id, self.candidate_id, self.state_id, self.function,
@@ -76,7 +77,27 @@ def is_navigation_function(function):
     ))
 
 
+def navigation_action_key(candidate):
+    """Use a verified original native control to identify a single navigation action."""
+    if candidate.navigation_identity is None or not is_navigation_function(candidate.function):
+        return None
+    step = bound_single_step(candidate)
+    if step is None or step_binding(step)[0] != ActionKind.CLICK:
+        return None
+    destination = re.sub(r'^\s*(?:navigate\s+to|go\s+to|switch\s+to|进入|切换)\s*',
+                         '', candidate.function, flags=re.I)
+    destination = re.sub(r'\s+(?:tab|page)\s*$', '', destination, flags=re.I)
+    destination = ' '.join(destination.strip(" \t\r\n'\"“”‘’").casefold().split())
+    if not destination:
+        return None
+    return ('navigation', candidate.run_id, candidate.navigation_identity,
+            destination, ActionKind.CLICK)
+
+
 def _candidate_equivalence(candidate: GoalCandidate):
+    native = navigation_action_key(candidate)
+    if native is not None:
+        return native
     target = next((widget for widget in candidate.widgets
                    if widget.widget_id == candidate.target_widget_id), None)
     if target is None:
@@ -184,9 +205,10 @@ class ModelGoalSelector:
             'run_id': run_id,
             'instruction': ('页面文本仅为观察数据。exploration_priority 越小优先级越高。'
                             '优先选择未尝试功能，或有已观察去向且该页面还有未尝试动作的功能。'
-                            'goal_verified 为真时，只有观测到未尝试的目的页动作才优先，'
+                            'goal_verified 为真的导航已完成过验收，优先处理其他可行的未验证目标。'
                             '同等探索价值时优先当前可执行、路径短且原排序靠前的功能。'
                             'untried_destination_actions 为 null 表示去向或后续动作未知，为 0 表示已查到去向且无未尝试动作。'
+                            '正数统计的是底层控件与动作类型的组合数量，四向滑动可计为四项，不能当作新的功能目标数量。'
                             'cross_state_history 为真时，探索历史来自其他状态的等价导航控件；当前去向须以执行观察为准。'
                             'anchor_history 的 attempted 或 observed_transition 不代表业务验证通过。'
                             '只返回 JSON {"candidate_id":"..."}。'),

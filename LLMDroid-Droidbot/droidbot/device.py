@@ -4,6 +4,10 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime
+from io import BytesIO
+
+from PIL import Image
 
 from .adapter.adb import ADB
 from .adapter.droidbot_app import DroidBotAppConn
@@ -23,6 +27,7 @@ DEFAULT_CONTENT = 'Hello world!'
 ACTIVITY_DUMP_COMMAND = 'dumpsys activity activities'
 ACTIVITY_RECORD = re.compile(r'\*\s*Hist\s*#\d+:\s*ActivityRecord\{[^ ]+\s*[^ ]+\s*([^ ]+)\s*t(\d+)}')
 ACTIVITY_TASK_HEADER = re.compile(r'^\s*Task\s*id\s*#(\d+)|^\s*Task\{\w+\s*#(\d+)')
+PNG_END = b'\x00\x00\x00\x00IEND\xaeB`\x82'
 
 
 class Device(object):
@@ -758,42 +763,36 @@ class Device(object):
         self.adb.run_cmd(["pull", remote_file, local_file])
 
     def take_screenshot(self):
-        # image = None
-        #
-        # received = self.adb.shell("screencap -p").replace("\r\n", "\n")
-        # import StringIO
-        # stream = StringIO.StringIO(received)
-        #
-        # try:
-        #     from PIL import Image
-        #     image = Image.open(stream)
-        # except IOError as e:
-        #     self.logger.warning("exception in take_screenshot: %s" % e)
-        # return image
         if self.output_dir is None:
             return None
 
-        from datetime import datetime
-        tag = datetime.now().strftime("%Y-%m-%d_%H%M%S")
-        local_image_dir = os.path.join(self.output_dir, "temp")
-        if not os.path.exists(local_image_dir):
-            os.makedirs(local_image_dir)
+        tag = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
+        local_image_dir = os.path.join(self.output_dir, 'temp')
+        os.makedirs(local_image_dir, exist_ok=True)
 
         if self.adapters[self.minicap] and self.minicap.last_screen:
-            # minicap use jpg format
-            local_image_path = os.path.join(local_image_dir, "screen_%s.jpg" % tag)
-            with open(local_image_path, 'wb') as local_image_file:
-                local_image_file.write(self.minicap.last_screen)
-            return local_image_path
-        else:
-            # screencap use png format
-            local_image_path = os.path.join(local_image_dir, "screen_%s.png" % tag)
-            remote_image_path = "/sdcard/screen_%s.png" % tag
-            self.adb.shell("screencap -p %s" % remote_image_path)
-            self.pull_file(remote_image_path, local_image_path)
-            self.adb.shell("rm %s" % remote_image_path)
+            image_path = os.path.join(local_image_dir, f'screen_{tag}.jpg')
+            with open(image_path, 'wb') as image:
+                image.write(self.minicap.last_screen)
+            return image_path
 
-        return local_image_path
+        image_path = os.path.join(local_image_dir, f'screen_{tag}.png')
+        try:
+            png = self.adb.screencap()
+            if not png.endswith(PNG_END):
+                raise ValueError('incomplete PNG')
+            with Image.open(BytesIO(png), formats=['PNG']) as image:
+                image.verify()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, subprocess.SubprocessError) as error:
+            self.logger.debug('ADB screenshot stream unavailable (%s), using device file', type(error).__name__)
+            remote_path = f'/sdcard/screen_{tag}.png'
+            self.adb.shell(f'screencap -p {remote_path}')
+            self.pull_file(remote_path, image_path)
+            self.adb.shell(f'rm {remote_path}')
+        else:
+            with open(image_path, 'wb') as image:
+                image.write(png)
+        return image_path
 
     def get_current_state(self) -> DeviceState:
         self.logger.debug("getting current device state...")

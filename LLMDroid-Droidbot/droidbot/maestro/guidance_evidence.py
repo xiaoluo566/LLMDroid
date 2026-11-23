@@ -1,9 +1,10 @@
 """Read exploration evidence without changing the UTG or autonomous policy."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .android_arrival import candidate_origin
 from .android_bridge import _NATIVE_ACTIONS, _declared_actions, _package_name, _widget_bindings
-from .goal_selection import bound_single_step, is_navigation_function, step_binding
+from .goal_selection import (bound_single_step, is_navigation_function, navigation_action_key,
+                             step_binding)
 from .schemas import ActionKind
 
 
@@ -14,22 +15,54 @@ class GuidanceEvidence:
     cross_state_history: bool = False
 
     def priority(self, verified):
-        if self.untried_destination_actions and not verified:
-            return 0
-        if self.anchor_history == 'untried' and not verified:
-            return 1
-        if self.untried_destination_actions or (self.anchor_history == 'unknown' and not verified):
-            return 2
         if verified:
             return 5
+        if self.untried_destination_actions:
+            return 0
+        if self.anchor_history == 'untried':
+            return 1
+        if self.anchor_history == 'unknown':
+            return 2
         return 3 if self.untried_destination_actions is None else 4
 
 
 def verification_key(candidate):
+    native = navigation_action_key(candidate)
+    if native is not None:
+        return native
     if is_navigation_function(candidate.function):
         return (' '.join(candidate.function.casefold().split()), candidate.target_widget_id,
                 bound_single_step(candidate))
     return candidate_origin(candidate)
+
+
+def attach_navigation_identities(candidates, sources):
+    """Derive alias identity from the original app-owned, uniquely bound native event."""
+    by_id = {source.candidate_id: source for source in sources}
+    result = []
+    bindings = {}
+    for candidate in candidates:
+        source = by_id.get(candidate.candidate_id)
+        identity = None
+        step = bound_single_step(candidate)
+        if source is not None and is_navigation_function(candidate.function) and step is not None:
+            kind, target_id = step_binding(step)
+            if kind == ActionKind.CLICK:
+                state_id = id(source.state)
+                if state_id not in bindings:
+                    try:
+                        bindings[state_id] = tuple(_widget_bindings(source.state))
+                    except OSError:
+                        bindings[state_id] = ()
+                matches = [view for widget, view in bindings[state_id]
+                           if widget.widget_id == target_id and view.get('widget') is source.widget]
+                if len(matches) == 1:
+                    event = next((event for event in source.state.find_events_by_widget(source.widget)
+                                  if _native_kind(event) == kind and event.view is matches[0]), None)
+                    identity = _navigation_anchor(source.state, event) if event is not None else None
+        # Source-less offline callers can provide a trusted identity directly.
+        result.append(replace(candidate, navigation_identity=identity) if source is not None else candidate)
+    return tuple(result)
 
 
 def _native_kind(event):
@@ -182,7 +215,7 @@ def read_guidance_evidence(utg, candidates, sources):
 
 def guidance_shortlist(candidates, summaries, limit=5):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
-    if any(s['exploration_priority'] <= 1 or s['untried_destination_actions'] for _, s in ranked):
+    if any(s['exploration_priority'] <= 2 for _, s in ranked):
         ranked = [(c, s) for c, s in ranked if s['exploration_priority'] <= 2]
     chosen, clusters = [], set()
     navigation_count = 0

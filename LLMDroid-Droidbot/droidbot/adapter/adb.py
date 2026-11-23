@@ -96,6 +96,13 @@ class ADB(Adapter):
         r = self.run_cmd("get-state")
         return r.startswith("device")
 
+    def screencap(self):
+        """Stream PNG output without text decoding or extra device storage."""
+        return subprocess.check_output(
+            self.cmd_prefix + ['exec-out', 'screencap', '-p'],
+            stderr=subprocess.PIPE, timeout=5, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+
     def connect(self):
         """
         connect adb

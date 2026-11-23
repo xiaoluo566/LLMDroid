@@ -18,6 +18,27 @@ def candidate(candidate_id, function, state='state1', widget=None, *, run='run')
 
 
 class GoalCandidateDedupTests(unittest.TestCase):
+    def test_trusted_navigation_aliases_share_the_real_action(self):
+        first = replace(candidate('c1', 'navigate to schedule'),
+                        navigation_identity=('app/.Main', 'app:id/schedule', ('native', 'Button', '', None)))
+        labels = ("navigate to 'Schedule' tab", 'navigate to Schedule tab', "navigate to 'Schedule'")
+        aliases = tuple(replace(first, candidate_id=f'alias{i}', state_id=f'state{i}', function=label)
+                        for i, label in enumerate(labels, 2))
+        kept, duplicates = goal_selection.deduplicate_candidates((first, *aliases))
+        self.assertEqual((first,), kept)
+        self.assertEqual(tuple((alias, first) for alias in aliases), duplicates)
+
+    def test_navigation_aliases_require_native_identity_and_matching_destination(self):
+        first = candidate('c1', 'navigate to schedule')
+        alias = replace(first, candidate_id='c2', function="navigate to 'Schedule' tab")
+        self.assertEqual(((first, alias), ()), goal_selection.deduplicate_candidates((first, alias)))
+        trusted = replace(first, navigation_identity=('app/.Main', 'app:id/schedule', ('native',)))
+        for variant in (replace(alias, navigation_identity=('app/.Other', 'app:id/schedule', ('native',))),
+                        replace(trusted, candidate_id='c2', function='navigate to Log'),
+                        replace(trusted, candidate_id='c2', function='swipe left to schedule')):
+            self.assertEqual(((trusted, variant), ()),
+                             goal_selection.deduplicate_candidates((trusted, variant)))
+
     def test_binding_dedup_keeps_first_rank_and_reports_each_removed_source(self):
         first = candidate('c1', 'Edit entry')
         unrelated = candidate('c2', 'Open settings')

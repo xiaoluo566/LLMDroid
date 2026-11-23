@@ -24,11 +24,86 @@ class TestCompactGuidance:
                            index=index, fingerprint=fingerprint)
         return self.case.candidate(raw, f'c{index}', function), raw
 
-    def select(self, candidates, current, *, retry=False):
+    def select(self, candidates, current, *, retry=False, sources=()):
         pool = CandidatePool(tuple(GuidanceFunction(c.candidate_id, c.target_cluster_id, c.function)
-                                   for c in candidates), tuple(candidates))
+                                   for c in candidates), tuple(candidates), sources)
         with patch('maestro.android_runtime.read_candidate_pool', return_value=pool):
             return self.runtime.select(self.utg, current_state=current, retry=retry)
+
+    def test_actual_source_aliases_keep_viable_route_then_switch_to_distinct_goal(self):
+        from dataclasses import replace
+        from maestro.android_bridge import GuidanceSource
+        import networkx as nx
+
+        first, source = self.candidate(1, 'schedule', 'navigate to schedule')
+        original = object()
+        source.views[0].update(widget=original, view_str='stable-schedule-native')
+        event = SimpleNamespace(
+            view=source.views[0], get_action_type=lambda: SimpleNamespace(name='CLICK'),
+            get_event_str=lambda _: 'schedule:click')
+        source.get_possible_input = lambda: (event,)
+        source.find_events_by_widget = lambda _: (event,)
+        alias = replace(first, candidate_id='c2', state_id='2', target_cluster_id='2',
+                        function="navigate to 'Schedule' tab")
+        other, live = self.candidate(3, 'search', 'Open search')
+        sources = (GuidanceSource('c1', source, original), GuidanceSource('c2', source, original))
+        self.utg.maestro_route_costs = lambda: {1: 4, 2: 1}
+        self.utg.transitions = ()
+        self.utg.G = nx.DiGraph()
+        self.utg.G.add_node(source.state_str, state=source)
+        self.utg.is_event_explored = lambda *_: False
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        picked = self.select((first, alias, other), live, sources=sources)
+        assert picked.candidate_id == 'c2'
+        assert picked.navigation_identity is not None
+        trigger = next(row for row in self.case.trace() if row['event'] == 'low_growth')
+        assert trigger['duplicate_candidates'] == [{'discarded_candidate_id': 'c1',
+                                                     'kept_candidate_id': 'c2'}]
+        self.runtime.block_navigation('utg_paths_exhausted')
+        assert self.runtime.claim_guidance_retry()
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c3'}
+        assert self.select((first, alias, other), live, retry=True, sources=sources) == other
+        assert [item['candidate_id'] for item in self.backend.requests[-1].payload['candidates']] == ['c3']
+
+    def test_failed_navigation_aliases_do_not_consume_the_backup_slot(self):
+        from dataclasses import replace
+
+        first, _ = self.candidate(1, 'schedule', 'navigate to schedule')
+        identity = ('example.app/.Main', 'example.app:id/schedule', ('native',))
+        first = replace(first, navigation_identity=identity)
+        alias = replace(first, candidate_id='c2', state_id='2', target_cluster_id='2',
+                        function="navigate to 'Schedule' tab")
+        other, live = self.candidate(3, 'search', 'Open search')
+        self.utg.maestro_route_costs = lambda: {1: 1, 2: 2}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+        assert self.select((first, alias, other), live) == first
+        self.runtime.block_navigation('utg_paths_exhausted')
+        assert self.runtime.claim_guidance_retry() is True
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c3'}
+        assert self.select((first, alias, other), live, retry=True) == other
+        assert [c['candidate_id'] for c in self.backend.requests[-1].payload['candidates']] == ['c3']
+
+    def test_verified_navigation_alias_with_37_native_actions_yields_to_unverified_goal(self):
+        from dataclasses import replace
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        first, live = self.candidate(1, 'schedule', 'navigate to schedule')
+        identity = ('example.app/.Main', 'example.app:id/schedule', ('native',))
+        first = replace(first, navigation_identity=identity)
+        self.utg.maestro_route_costs = lambda: {1: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+        assert self.select((first,), live) == first
+        self.runtime.state = self.runtime.state._updated(status=GoalStatus.PASS)
+        self.runtime.finish('PASS', 'verified by test fixture')
+        alias = replace(first, candidate_id='c2', state_id='2', target_cluster_id='2',
+                        function="navigate to 'Schedule' tab")
+        other, live = self.candidate(3, 'search', 'Open search')
+        self.utg.maestro_route_costs = lambda: {2: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c3'}
+        evidence = {'c2': GuidanceEvidence('observed_transition', 37), 'c3': GuidanceEvidence('untried')}
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((alias, other), live) == other
+        assert [c['candidate_id'] for c in self.backend.requests[-1].payload['candidates']] == ['c3']
 
     def test_sends_only_five_ranked_anchors_with_real_route_costs(self):
         candidates = [self.candidate(i, f'tab{i}', f'navigate to Tab {i}', count=24)[0]
