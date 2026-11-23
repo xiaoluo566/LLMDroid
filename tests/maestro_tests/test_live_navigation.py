@@ -3,6 +3,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import networkx as nx
 import pytest
 
 from .test_compact_guidance import TestCompactGuidance as CompactFixture
@@ -116,3 +117,69 @@ def test_already_selected_live_navigation_is_skipped_not_rerouted(case):
     assert case.select((target,), current) is None
     assert case.backend.requests == []
     assert any(row['event'] == 'goal_already_satisfied' for row in case.case.trace())
+
+
+def historical_schedule(case, source, candidate_id):
+    candidate = case.case.candidate(source, candidate_id, 'navigate to Schedule')
+    origin = GuidanceSource(candidate_id, source, source.views[0]['widget'])
+    case.utg.G.add_node(source.state_str, state=source)
+    return candidate, origin
+
+
+def use_historical_routes(case):
+    case.utg.G = nx.DiGraph()
+    case.utg.transitions = ()
+    case.utg.is_event_explored = lambda *_: False
+    case.utg.maestro_route_costs = lambda: {24: 1, 67: 4}
+
+
+def test_selected_historical_route_cannot_displace_an_actionable_alias(case):
+    use_historical_routes(case)
+    already, already_source = historical_schedule(case, native_page(24, selected=True), 'already')
+    actionable, actionable_source = historical_schedule(case, native_page(67), 'actionable')
+    current = fixture.page(fixture.view('search', 'Search'), index=90, fingerprint='current')
+    case.backend.responses['goal_selection'] = {'candidate_id': actionable.candidate_id}
+
+    selected = case.select((already, actionable), current, sources=(already_source, actionable_source))
+
+    assert selected is not None and selected.candidate_id == actionable.candidate_id
+    offered = case.backend.requests[0].payload['candidates']
+    assert [item['candidate_id'] for item in offered] == ['actionable']
+    assert not offered[0]['goal_verified']
+    assert case.runtime._verified_functions == frozenset()
+    trigger = next(row for row in case.case.trace() if row['event'] == 'low_growth')
+    assert trigger['route_rejections'] == [
+        {'candidate_id': 'already', 'reason': 'historical_anchor_already_selected'}]
+
+
+def test_historical_noop_only_pool_returns_to_exploration_without_call(case):
+    use_historical_routes(case)
+    candidate, source = historical_schedule(case, native_page(24, selected=True), 'already')
+    current = fixture.page(fixture.view('search', 'Search'), index=90, fingerprint='current')
+
+    assert case.select((candidate,), current, sources=(source,)) is None
+
+    assert not case.backend.requests
+    assert case.case.trace()[-1]['reason'] == 'all_bound_historical_navigation_noop'
+
+
+@pytest.mark.parametrize('current_matches', (True, False))
+def test_selected_historical_source_preserves_actual_transition_or_valid_live_anchor(case, current_matches):
+    use_historical_routes(case)
+    origin_page = native_page(24, selected=True)
+    candidate, source = historical_schedule(case, origin_page, 'keep')
+    if current_matches:
+        current = native_page(67)
+    else:
+        event, = origin_page.get_possible_input()
+        destination = native_page(91)
+        case.utg.G.add_node(destination.state_str, state=destination)
+        case.utg.G.add_edge(origin_page.state_str, destination.state_str,
+                            events={event.get_event_str(origin_page): {'event': event}})
+        current = fixture.page(fixture.view('search', 'Search'), index=90, fingerprint='current')
+    case.backend.responses['goal_selection'] = {'candidate_id': candidate.candidate_id}
+
+    selected = case.select((candidate,), current, sources=(source,))
+
+    assert selected is not None and selected.candidate_id == candidate.candidate_id
+    assert case.backend.requests[0].payload['candidates'][0]['route_actions'] == (0 if current_matches else 1)

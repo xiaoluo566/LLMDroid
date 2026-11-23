@@ -121,7 +121,22 @@ h1 { font-size: clamp(31px, 4vw, 47px); letter-spacing: -.04em; line-height: 1.1
 .muted { color: var(--muted); }
 .empty-text { color: var(--muted); padding: 0 15px 12px; font-size: 13px; line-height: 1.6; }
 .timeline, .detail-list { padding: 0; margin: 0; list-style: none; }
+.timeline-scrollbox { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
 .timeline { max-height: 660px; overflow: auto; padding: 7px 8px; }
+.timeline-scrollbox:has(.timeline-rail:not([hidden])) .timeline { scrollbar-width: none; }
+.timeline-rail { position: relative; width: 32px; margin: 7px 3px 7px 0; }
+#timeline-scroll {
+  position: absolute; inset: 0 auto 0 2px; width: 11px; height: 100%; margin: 0;
+  writing-mode: vertical-lr; direction: ltr; accent-color: #57796f; cursor: ns-resize;
+}
+#timeline-jumps { position: absolute; inset: 8px 0 8px 14px; pointer-events: none; }
+.timeline-jump {
+  position: absolute; left: 0; transform: translateY(-50%); width: 20px; height: 20px;
+  display: grid; place-items: center; border: 0; padding: 0; background: transparent;
+  pointer-events: auto; border-radius: 50%;
+}
+.timeline-jump:hover, .timeline-jump[aria-current] { background: #fae8e7; }
+.timeline-jump[aria-current] .guidance-dot { outline: 1px solid var(--guidance); outline-offset: 2px; }
 .timeline li + li { margin-top: 4px; }
 .timeline-entry {
   display: block;

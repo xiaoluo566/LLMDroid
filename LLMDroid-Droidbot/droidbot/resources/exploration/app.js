@@ -104,13 +104,19 @@ function showRow(row) {
   render();
 }
 
-function showMarker(marker) {
+function showMarker(marker, scroll = false) {
   stopPlayback();
   state.following = false;
   const row = rows().find(row => row.seq === marker.row_seq);
   choose(row);
   state.marker = marker.seq;
   render();
+  if (scroll) {
+    const offset = guidanceOffsets.get(String(marker.seq));
+    if (offset !== undefined) el('timeline').scrollTop = offset;
+    syncTimelineThumb();
+    el('timeline-jumps').querySelector('[aria-current]')?.focus({ preventScroll: true });
+  }
 }
 
 function step(delta) {
@@ -142,6 +148,48 @@ function counts() {
   el('step-count').textContent = rows().filter(row => row.action?.kind).length;
 }
 
+const guidanceOffsets = new Map();
+
+function syncTimelineThumb() {
+  const timeline = el('timeline');
+  const input = el('timeline-scroll');
+  input.value = Math.round(timeline.scrollTop);
+  input.setAttribute('aria-valuetext', (Number(input.max) ? Math.round(100 * Number(input.value) / Number(input.max)) : 0) + '%');
+}
+
+function renderTimelineRail() {
+  const timeline = el('timeline');
+  const rail = el('timeline-rail');
+  const jumps = el('timeline-jumps');
+  const focused = jumps.contains(document.activeElement) ? document.activeElement.dataset.marker : null;
+  const input = el('timeline-scroll');
+  rail.hidden = timeline.scrollHeight <= timeline.clientHeight;
+  const maximum = timeline.scrollHeight - timeline.clientHeight;
+  input.max = Math.max(0, maximum);
+  syncTimelineThumb();
+  guidanceOffsets.clear();
+  const origin = timeline.getBoundingClientRect().top - timeline.scrollTop;
+  const marks = new Map(markers().map(marker => [String(marker.seq), marker]));
+  const dots = rail.hidden ? [] : [...timeline.querySelectorAll('.guidance-entry')].map(entry => {
+    const marker = marks.get(entry.dataset.marker);
+    const box = entry.getBoundingClientRect();
+    const offset = Math.min(maximum, Math.max(0, box.top - origin + (box.height - timeline.clientHeight) / 2));
+    guidanceOffsets.set(entry.dataset.marker, offset);
+    const dot = button('', 'timeline-jump', () => showMarker(marker, true));
+    dot.dataset.marker = marker.seq;
+    dot.style.top = 100 * offset / maximum + '%';
+    dot.title = '低增长触发 · ' + timeOf(marker.tag);
+    dot.setAttribute('aria-label', dot.title);
+    if (marker.seq === state.marker) dot.setAttribute('aria-current', 'step');
+    const symbol = tag('', 'guidance-dot');
+    symbol.setAttribute('aria-hidden', 'true');
+    dot.append(symbol);
+    return dot;
+  });
+  jumps.replaceChildren(...dots);
+  dots.find(dot => dot.dataset.marker === focused)?.focus({ preventScroll: true });
+}
+
 function renderTimeline() {
   const list = visibleRows();
   const timeline = el('timeline');
@@ -160,6 +208,7 @@ function renderTimeline() {
     const li = document.createElement('li');
     const entry = button('', 'timeline-entry guidance-entry', () => showMarker(marker));
     entry.dataset.entry = 'guidance-' + marker.seq;
+    entry.dataset.marker = marker.seq;
     if (entry.dataset.entry === focusedSequence) focusTarget = entry;
     if (marker.seq === state.marker) entry.setAttribute('aria-current', 'step');
     const meta = tag('', 'timeline-meta');
@@ -200,7 +249,9 @@ function renderTimeline() {
     fragment.append(li);
   }
   timeline.replaceChildren(fragment);
+  renderTimelineRail();
   timeline.scrollTop = state.following ? 0 : scrollTop;
+  syncTimelineThumb();
   focusTarget?.focus({ preventScroll: true });
   el('timeline-empty').hidden = list.length > 0 || flags.length > 0;
   el('timeline-empty').textContent = filter === 'guidance' ? '这批实验暂无低增长触发记录。'
@@ -401,6 +452,15 @@ function render() {
 }
 
 el('timeline-filter').addEventListener('change', renderTimeline);
+el('timeline').addEventListener('scroll', syncTimelineThumb, { passive: true });
+el('timeline-scroll').addEventListener('input', event => {
+  stopPlayback();
+  state.following = false;
+  el('timeline').scrollTop = Number(event.currentTarget.value);
+  syncTimelineThumb();
+});
+el('timeline-scroll').addEventListener('change', render);
+window.addEventListener('resize', renderTimelineRail);
 el('screenshot').addEventListener('load', renderBounds);
 el('screenshot').addEventListener('error', () => {
   if (!el('screenshot').getAttribute('src')) return;

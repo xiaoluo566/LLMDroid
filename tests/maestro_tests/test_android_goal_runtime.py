@@ -135,6 +135,7 @@ class AndroidGoalRuntimeTests(unittest.TestCase):
     def test_unlisted_goal_has_independent_evidence_backed_model_verdict(self):
         trace, requests, reads = self.run_menu()
         self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].timeout_seconds, 8.0)
         self.assertEqual(requests[0].payload['goal'], 'expand floating action menu')
         row = next(r for r in trace if r['event'] == 'goal_assessed')
         self.assertEqual(row['verdict_source'], 'model')

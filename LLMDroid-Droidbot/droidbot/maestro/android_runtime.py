@@ -11,6 +11,8 @@ from .android_arrival import anchor_problem, arrival_problem, candidate_origin
 from .android_bridge import OccludedActionError, bind_event, read_candidate_pool, snapshot_from_device
 from .android_oracle import AndroidOracle, ModelAndroidOracle, assess
 from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_observation
+from .creation_workflow import (assess_creation, begin_creation, creation_entity,
+                                creation_stage_ready, plan_submission, shows_creation_title)
 from .goal_agent import GoalObservation, ModelGoalOracle
 from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_single_step,
                              candidate_is_already_satisfied, deduplicate_candidates,
@@ -27,6 +29,9 @@ from .model_data import ModelDataAgent
 from .planner import FixedGoalPlanner
 from .schemas import Budget, DecisionKind, ExecutionRecord, GoalStatus, PageSnapshot, WidgetSnapshot
 from .trace import JsonlTrace
+
+
+_HISTORICAL_NAVIGATION_NOOP = 'historical_anchor_already_selected'
 
 
 def observed_record(action_id, before, event_log, after):
@@ -85,7 +90,7 @@ class AndroidRuntime:
         self.data = ModelDataAgent(TracedBackend(backend, self))
         self.planner = FixedGoalPlanner()
         self.oracle = ModelAndroidOracle(TracedBackend(backend, self))
-        self.goal_agent = ModelGoalOracle(TracedBackend(backend, self))
+        self.goal_agent = ModelGoalOracle(TracedBackend(backend, self), timeout_seconds=8.0)
         self.goal_observations = ()
         self.filter_planner = ModelFilterPlanner(TracedBackend(backend, self))
         self.observer = AndroidOracle()
@@ -112,6 +117,7 @@ class AndroidRuntime:
         self._unavailable_targets = {}
         self.goal_contract = None
         self.filter_progress = None
+        self.creation_progress = None
         self.visual_evidence = None
         self.selector = ModelGoalSelector(
             TracedBackend(backend, self), selection_hint=(
@@ -199,8 +205,11 @@ class AndroidRuntime:
             self.write('Planner', 'selection_rejected', reason='duplicate_candidate_ids')
             return None
         if not candidates:
+            only_historical_noops = route_rejections and all(
+                entry['reason'] == _HISTORICAL_NAVIGATION_NOOP for entry in route_rejections)
             self.write('Planner', 'selection_empty', reason=(
                 'all_bound_candidates_already_satisfied' if deduplicated_count else
+                'all_bound_historical_navigation_noop' if only_historical_noops and not deferred else
                 'no_current_route_candidates' if route_rejections else
                 'bound_candidates_deferred' if deferred else 'no_bound_function_candidates'))
             self.canary_finished = self.canary
@@ -244,6 +253,9 @@ class AndroidRuntime:
             operations = (step_binding(step),) if step else ()
             problem = anchor_problem(candidate, page, operations) if present else None
             cost = 0 if present else costs.get(state_id)
+            value = evidence.get(candidate.candidate_id, GuidanceEvidence())
+            if not present and value.historical_navigation_noop:
+                problem = _HISTORICAL_NAVIGATION_NOOP
             if (navigation_action_key(candidate) or candidate_origin(candidate)) in self._guidance_excluded:
                 problem = 'failed_in_guidance'
             if problem or cost is None:
@@ -251,7 +263,6 @@ class AndroidRuntime:
                                  'reason': problem or 'no_known_utg_path'})
                 continue
             anchor = next(w for w in candidate.widgets if w.widget_id == candidate.target_widget_id)
-            value = evidence.get(candidate.candidate_id, GuidanceEvidence())
             verified = verification_key(candidate) in self._verified_functions
             priority = value.priority(verified)
             summaries[candidate.candidate_id] = {
@@ -301,6 +312,7 @@ class AndroidRuntime:
         self._guidance_pending = None
         self.goal_contract = None
         self.filter_progress = None
+        self.creation_progress = None
         self.visual_evidence = None
         self.canary_goals += 1
         self.passed = []
@@ -390,6 +402,7 @@ class AndroidRuntime:
         self._dispatch_block = None
         self.candidate, self.goal_contract = None, None
         self.filter_progress, self.visual_evidence = None, None
+        self.creation_progress = None
         self.goal_observations = ()
         self.canary_finished = self.canary and self.canary_goals >= self.max_canary_goals
         if self.canary and not self.canary_finished:
@@ -432,6 +445,10 @@ class AndroidRuntime:
             self.finish('SKIPPED', 'The navigation goal is already satisfied; no repeated click')
             return None
         if self._guidance_pending is not None and not self._plan_at_arrival(snapshot):
+            return None
+        if (self.creation_progress is not None
+                and not creation_stage_ready(self.creation_progress, self.state, snapshot)):
+            self.finish('UNKNOWN', 'The confirmed creation form changed before the planned action')
             return None
         if self.candidate is not None and self.goal_contract is None:
             problem = arrival_problem(self.candidate, snapshot, self.state.subgoals)
@@ -503,6 +520,11 @@ class AndroidRuntime:
         if not self._belongs(fresh):
             return False
         try:
+            if self.creation_progress is not None:
+                snapshot = snapshot_from_device(self.run_id, self.state.state_version, fresh)
+                if not creation_stage_ready(self.creation_progress, self.state, snapshot):
+                    self._dispatch_block = 'creation_form_changed'
+                    return False
             # The binding checks page hash and target. Compare coordinates too.
             rebound = bind_event(action, fresh, self.before, self.state)
             return [view.get('bounds') for view in rebound.get_views()] == [
@@ -617,6 +639,13 @@ class AndroidRuntime:
         if self.goal_contract.kind == 'apply_filter':
             self._advance_filter(page, evidence)
             return
+        entity = creation_entity(self.goal_contract.function)
+        if self.creation_progress is not None or (
+                entity and self.goal_contract.kind == 'unsupported' and len(self.state.subgoals) == 1
+                and self.state.subgoals[0] == f'click:{self.goal_contract.target_widget_id}'
+                and shows_creation_title(entity, page)):
+            self._advance_creation(entity, page, evidence)
+            return
         verdict = evaluate_goal(self.goal_contract, self.state, page, evidence,
                                 visual_evidence=self.visual_evidence)
         source = 'deterministic'
@@ -628,6 +657,29 @@ class AndroidRuntime:
         elif verdict.status == 'FAIL':
             self.state = self.state.finish(GoalStatus.FAIL)
         self.finish(verdict.status, verdict.reason)
+
+    def _advance_creation(self, entity, page, evidence):
+        progress = self.creation_progress
+        if progress is not None and progress.value is not None:
+            verdict = assess_creation(progress, self.state, page, evidence)
+            self.write('Oracle', 'goal_assessed', assessment=asdict(verdict), verdict_source='deterministic')
+            if verdict.status == 'PASS':
+                self.state = apply_goal_assessment(self.state, verdict)
+            self.finish(verdict.status, verdict.reason)
+            return
+        try:
+            if progress is None:
+                self.creation_progress, self.state = begin_creation(
+                    entity, self.goal_contract, self.state, self.before, page, evidence)
+                phase = 'creation_input'
+            else:
+                self.creation_progress, self.state = plan_submission(progress, self.state, page, evidence)
+                phase = 'creation_submit'
+        except ValueError as error:
+            self.finish('UNKNOWN', str(error))
+            return
+        self.write('Planner', 'stage_planned', phase=phase, steps=self.state.subgoals,
+                   evidence_ref=evidence)
 
     def _ask_goal_agent(self, fallback, device):
         if tuple(row.action.action_id for row in self.goal_observations) != self.state.observed_action_ids:

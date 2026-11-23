@@ -13,6 +13,7 @@ class GuidanceEvidence:
     anchor_history: str = 'unknown'
     untried_destination_actions: int | None = None
     cross_state_history: bool = False
+    historical_navigation_noop: bool = False
 
     def priority(self, verified):
         if verified:
@@ -209,6 +210,11 @@ def _candidate_evidence(utg, candidate, source, attempted, text_attempts, histor
     reached = _exact_destinations(utg, state, events, text_origins)
     if reached:
         return GuidanceEvidence('observed_transition', _remaining_actions(utg, reached, attempted, destinations))
+    if len(events) == 1 and is_navigation_function(candidate.function):
+        event, = events
+        if (_navigation_anchor(state, event) is not None and event.view.get('widget') is source.widget
+                and event.view.get('selected') is True):
+            return GuidanceEvidence(historical_navigation_noop=True)
     if text_origins.intersection(text_attempts) or any(utg.is_event_explored(event, state) for event in events):
         return GuidanceEvidence('attempted')
     if len(events) == 1 and is_navigation_function(candidate.function):

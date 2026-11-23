@@ -40,7 +40,13 @@
             <option value="controls">新控件</option>
           </select>
         </div>
-        <ol id="timeline" class="timeline"></ol>
+        <div class="timeline-scrollbox">
+          <ol id="timeline" class="timeline" tabindex="0" aria-label="探索记录"></ol>
+          <div id="timeline-rail" class="timeline-rail" hidden>
+            <input id="timeline-scroll" type="range" min="0" max="0" value="0" aria-label="滚动时间线">
+            <div id="timeline-jumps" role="group" aria-label="低增长触发位置"></div>
+          </div>
+        </div>
         <p class="empty-text" id="timeline-empty">等待实验记录。</p>
       </aside>
       <section class="panel screen-panel" aria-labelledby="screen-title">
