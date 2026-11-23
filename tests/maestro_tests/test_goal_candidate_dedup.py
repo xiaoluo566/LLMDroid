@@ -18,6 +18,34 @@ def candidate(candidate_id, function, state='state1', widget=None, *, run='run')
 
 
 class GoalCandidateDedupTests(unittest.TestCase):
+    def test_trusted_navigation_alias_location_suffix_does_not_change_action(self):
+        from maestro.guidance_evidence import verification_key
+
+        first = replace(candidate('c1', "navigate to 'Schedule'"),
+                        navigation_identity=('app/.Main', 'app:id/schedule', ('native',)))
+        for suffix in ('via bottom bar', 'via the bottom bar', 'via bottom navigation bar',
+                       'via the bottom nav bar', 'via nav bar', 'via the nav bar'):
+            with self.subTest(suffix=suffix):
+                alias = replace(first, candidate_id='c2', function=f"navigate to 'Schedule' {suffix}")
+                self.assertEqual(((first,), ((alias, first),)),
+                                 goal_selection.deduplicate_candidates((first, alias)))
+                self.assertEqual(verification_key(first), verification_key(alias))
+
+    def test_navigation_location_suffix_keeps_other_destinations_and_route_semantics(self):
+        first = replace(candidate('c1', "navigate to 'Schedule'"),
+                        navigation_identity=('app/.Main', 'app:id/schedule', ('native',)))
+        for label in ("navigate to 'Schedule' via filters", "navigate to 'Log' via bottom bar",
+                      "navigate to 'Schedule via bottom bar'", "navigate to 'Schedule' via bottom bar then save"):
+            with self.subTest(label=label):
+                other = replace(first, candidate_id='c2', function=label)
+                self.assertEqual(((first, other), ()),
+                                 goal_selection.deduplicate_candidates((first, other)))
+        same_name_other_control = replace(first, candidate_id='c2',
+            function="navigate to 'Schedule' via bottom bar",
+            navigation_identity=('app/.Main', 'app:id/other_schedule', ('different',)))
+        self.assertEqual(((first, same_name_other_control), ()),
+                         goal_selection.deduplicate_candidates((first, same_name_other_control)))
+
     def test_trusted_navigation_aliases_share_the_real_action(self):
         first = replace(candidate('c1', 'navigate to schedule'),
                         navigation_identity=('app/.Main', 'app:id/schedule', ('native', 'Button', '', None)))

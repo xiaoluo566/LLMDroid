@@ -86,6 +86,9 @@ def navigation_action_key(candidate):
         return None
     destination = re.sub(r'^\s*(?:navigate\s+to|go\s+to|switch\s+to|进入|切换)\s*',
                          '', candidate.function, flags=re.I)
+    destination = re.sub(
+        r'\s+via\s+(?:the\s+)?(?:bottom\s+(?:(?:navigation|nav)\s+)?bar|nav\s+bar)\s*$',
+        '', destination, flags=re.I)
     destination = re.sub(r'\s+(?:tab|page)\s*$', '', destination, flags=re.I)
     destination = ' '.join(destination.strip(" \t\r\n'\"“”‘’").casefold().split())
     if not destination:

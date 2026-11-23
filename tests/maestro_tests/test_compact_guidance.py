@@ -1,6 +1,7 @@
 """Low-growth guidance and recovery through the Android runtime."""
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+import pytest
 
 from . import test_android_arrival_runtime as fixture
 from maestro.android_bridge import CandidatePool, GuidanceFunction
@@ -30,7 +31,9 @@ class TestCompactGuidance:
         with patch('maestro.android_runtime.read_candidate_pool', return_value=pool):
             return self.runtime.select(self.utg, current_state=current, retry=retry)
 
-    def test_actual_source_aliases_keep_viable_route_then_switch_to_distinct_goal(self):
+    @pytest.mark.parametrize('alias_label', ("navigate to 'Schedule' tab",
+                                            "navigate to 'Schedule' via bottom bar"))
+    def test_actual_source_aliases_keep_viable_route_then_switch_to_distinct_goal(self, alias_label):
         from dataclasses import replace
         from maestro.android_bridge import GuidanceSource
         import networkx as nx
@@ -44,7 +47,7 @@ class TestCompactGuidance:
         source.get_possible_input = lambda: (event,)
         source.find_events_by_widget = lambda _: (event,)
         alias = replace(first, candidate_id='c2', state_id='2', target_cluster_id='2',
-                        function="navigate to 'Schedule' tab")
+                        function=alias_label)
         other, live = self.candidate(3, 'search', 'Open search')
         sources = (GuidanceSource('c1', source, original), GuidanceSource('c2', source, original))
         self.utg.maestro_route_costs = lambda: {1: 4, 2: 1}
