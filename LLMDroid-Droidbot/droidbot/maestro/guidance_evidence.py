@@ -348,13 +348,14 @@ def read_guidance_evidence(utg, candidates, sources):
 def guidance_shortlist(candidates, summaries, limit=5):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
     first_entry = next((item for item in ranked if item[1]['first_entry']), None)
-    best_score = max((s['coverage_score'] for _, s in ranked), default=0)
+    observed = [(c, s) for c, s in ranked if s['coverage_score'] > 0]
     chosen, reserved = [], None
-    if best_score > 0:
-        ranked = [(c, s) for c, s in ranked if s['coverage_score'] == best_score]
-        if first_entry is not None and limit > 1:
-            reserved = first_entry
-            limit -= 1
+    if observed:
+        if limit > 1:
+            reserved = _comparison_candidate(ranked, observed)
+            if reserved is not None:
+                limit -= 1
+        ranked = observed
     else:
         if any(s['exploration_priority'] <= 2 for _, s in ranked):
             ranked = [(c, s) for c, s in ranked if s['exploration_priority'] <= 2]
@@ -370,6 +371,7 @@ def guidance_shortlist(candidates, summaries, limit=5):
                     if not preserve_non_navigation or not is_navigation_function(c.function))
         best = min(eligible, key=lambda i: (
             ranked[i][1]['exploration_priority'],
+            -ranked[i][1]['coverage_score'],
             ranked[i][1]['navigation_no_transition_origins'] > 0,
             ranked[i][0].target_cluster_id in clusters, i))
         candidate, summary = ranked.pop(best)
@@ -379,3 +381,19 @@ def guidance_shortlist(candidates, summaries, limit=5):
     if reserved is not None:
         chosen.append(reserved)
     return tuple(chosen)
+
+
+def _comparison_candidate(ranked, observed):
+    observed_anchors = {c.navigation_identity for c, _ in observed if c.navigation_identity}
+    alternatives = []
+    for candidate, summary in ranked:
+        if (summary['coverage_score'] > 0 or summary['goal_verified'] or summary['recent_route_failure']
+                or candidate.navigation_identity in observed_anchors):
+            continue
+        native = navigation_action_key(candidate) is not None
+        priority = summary['exploration_priority']
+        if native or priority <= 2:
+            rank = (not summary['first_entry'], not native, priority,
+                    summary['route_actions'], summary['source_rank'])
+            alternatives.append((rank, (candidate, summary)))
+    return min(alternatives, key=lambda entry: entry[0])[1] if alternatives else None

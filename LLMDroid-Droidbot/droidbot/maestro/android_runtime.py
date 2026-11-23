@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from .android_arrival import anchor_problem, arrival_problem, candidate_origin
 from .android_bridge import OccludedActionError, bind_event, read_candidate_pool, snapshot_from_device
-from .android_oracle import AndroidOracle, ModelAndroidOracle, assess
+from .android_oracle import AndroidOracle, ModelAndroidOracle, assess, propose_rule
 from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_observation
 from .creation_workflow import (assess_creation, begin_creation, creation_entity,
                                 creation_stage_ready, plan_submission, shows_creation_title)
@@ -20,6 +20,7 @@ from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_sing
 from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, guidance_shortlist,
                                live_navigation_controls, live_navigation_matches,
                                read_guidance_evidence, verification_key)
+from .guidance_follow_up import GuidanceFollowUp, live_click_identity, previously_attempted
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
                           evaluate_goal, apply_goal_assessment)
 from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
@@ -27,7 +28,8 @@ from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
 from .visual_evidence import inspect_tutorial_overlay
 from .model_data import ModelDataAgent
 from .planner import FixedGoalPlanner
-from .schemas import Budget, DecisionKind, ExecutionRecord, GoalStatus, PageSnapshot, WidgetSnapshot
+from .schemas import (ActionKind, Budget, DecisionKind, ExecutionRecord, GoalState,
+                      GoalStatus, PageSnapshot, WidgetSnapshot)
 from .trace import JsonlTrace
 
 
@@ -113,6 +115,9 @@ class AndroidRuntime:
         self._guidance_retry_used = False
         self._guidance_retry_reason = None
         self._guidance_excluded = frozenset()
+        self._follow_up_options = ()
+        self._active_follow_up = None
+        self._attempted_follow_ups = frozenset()
         self._failed_guidance_routes = frozenset()
         self._recent_failed_guidance_routes = frozenset()
         self._verified_functions = frozenset()
@@ -143,6 +148,8 @@ class AndroidRuntime:
         elif self._guidance_pending is not None:
             context.update(goal_id=self._guidance_pending.goal_id,
                            budget=asdict(self._guidance_pending.budget))
+        if self._active_follow_up is not None:
+            context['parent_goal_id'] = self._active_follow_up.parent_goal_id
         self._stream.write(role, event, **context, **details)
 
     def select(self, utg, clusters=None, current_state=None, *, current_state_id=None, retry=False):
@@ -226,7 +233,7 @@ class AndroidRuntime:
             self.canary_finished = self.canary
             return None
         if compact:
-            return self._choose_guidance(summaries)
+            return self._choose_guidance(summaries, evidence)
         selector = self.selector
         if self.canary and getattr(utg, 'last_state', None) is not None:
             selector = ModelGoalSelector(self.selector.backend, selection_hint=(
@@ -304,7 +311,7 @@ class AndroidRuntime:
             ranked.append((-score, priority, cost, rank, candidate))
         return tuple(candidate for _, _, _, _, candidate in sorted(ranked)), summaries, rejected
 
-    def _choose_guidance(self, summaries):
+    def _choose_guidance(self, summaries, evidence):
         choice = self.selector.choose_guidance(self.run_id, summaries, self._guidance_budget,
                                                f'{self.run_id}:{uuid4().hex}')
         if choice.candidate is None:
@@ -320,6 +327,14 @@ class AndroidRuntime:
             return None
         self._guidance_budget = choice.budget
         self._guidance_pending, self.candidate = choice, choice.candidate
+        self._follow_up_options = ()
+        selected_summary = next(summary for candidate, summary in summaries
+                                if candidate.candidate_id == choice.candidate.candidate_id)
+        if navigation_action_key(choice.candidate) and selected_summary['coverage_score'] > 0:
+            selected_evidence = evidence[choice.candidate.candidate_id]
+            self._follow_up_options = tuple(item for item in selected_evidence.follow_up_actions
+                                            if item.kind == ActionKind.CLICK
+                                            and item.widget_id != choice.candidate.target_widget_id)
         step = bound_single_step(choice.candidate)
         if step is None:
             self.write('Planner', 'goal_selected', source=choice.source(), steps=(),
@@ -408,7 +423,27 @@ class AndroidRuntime:
                 self._guidance_retry_reason = reason
         self.finish('BLOCKED', reason, mark_attempted=False)
 
-    def finish(self, status, reason, *, mark_attempted=True):
+    def finish(self, status, reason, *, mark_attempted=True, evidence_ref=None):
+        if self._active_follow_up is not None:
+            action = self.state.last_action if self.state is not None else None
+            self.write('Oracle', 'follow_up_finished', status=status, reason=reason,
+                       action_id=action.action_id if action is not None else None,
+                       evidence_ref=evidence_ref)
+            self._active_follow_up = None
+        else:
+            self._finish_function(status, reason, mark_attempted)
+        self._follow_up_options = ()
+        self.state, self.pending, self.feedback = None, None, None
+        self._guidance_pending = None
+        self._dispatch_block = None
+        self.candidate, self.goal_contract = None, None
+        self.filter_progress, self.creation_progress, self.visual_evidence = None, None, None
+        self.goal_observations = ()
+        self.canary_finished = self.canary and self.canary_goals >= self.max_canary_goals
+        if self.canary and not self.canary_finished:
+            self.canary_fired = False
+
+    def _finish_function(self, status, reason, mark_attempted):
         if status == 'PASS' and (self.state is None or self.state.status != GoalStatus.PASS):
             raise ValueError('Goal PASS requires a verified goal assessment')
         if status == 'PASS' and self.candidate is not None:
@@ -425,16 +460,6 @@ class AndroidRuntime:
                         break
         elif self._guidance_pending is not None:
             self.write('Graph', 'goal_finished', status=status, reason=reason)
-        self.state, self.pending, self.feedback = None, None, None
-        self._guidance_pending = None
-        self._dispatch_block = None
-        self.candidate, self.goal_contract = None, None
-        self.filter_progress, self.visual_evidence = None, None
-        self.creation_progress = None
-        self.goal_observations = ()
-        self.canary_finished = self.canary and self.canary_goals >= self.max_canary_goals
-        if self.canary and not self.canary_finished:
-            self.canary_fired = False
 
     def _belongs(self, device_state):
         return (device_state is not None
@@ -466,6 +491,9 @@ class AndroidRuntime:
             return None
         version = self.state.state_version if self.state else self.version
         snapshot = snapshot_from_device(self.run_id, version, device_state)
+        if self._active_follow_up is not None and not self._follow_up_is_live(device_state, snapshot):
+            self.finish('BLOCKED', 'The follow-up target or its destination changed before preparation')
+            return None
         if self.candidate is not None and candidate_is_already_satisfied(self.candidate, snapshot):
             self.write('Planner', 'goal_already_satisfied', candidate_id=self.candidate.candidate_id,
                        function=self.candidate.function, state_id=snapshot.state_id,
@@ -505,9 +533,11 @@ class AndroidRuntime:
         action = outcome.result.action
         try:
             event = bind_event(action, device_state, snapshot, self.state)
-            self.state = self.state._updated(budget=self.state.budget.consume_model_call())
-            rule_proposal = self.oracle.propose_rule(action, self.state, snapshot)
-            rule = rule_proposal.rule
+            if self._active_follow_up is None:
+                self.state = self.state._updated(budget=self.state.budget.consume_model_call())
+                rule = self.oracle.propose_rule(action, self.state, snapshot).rule
+            else:
+                rule = propose_rule(action, self.state, snapshot)
         except Exception as error:
             self.finish('UNKNOWN', f'Action or Oracle rejected: {type(error).__name__}')
             return None
@@ -548,6 +578,13 @@ class AndroidRuntime:
         if not self._belongs(fresh):
             return False
         try:
+            if self._active_follow_up is not None:
+                snapshot = snapshot_from_device(self.run_id, self.state.state_version, fresh)
+                if not self._follow_up_is_live(fresh, snapshot):
+                    self._dispatch_block = 'follow_up_target_changed'
+                    self.write('InputManager', 'action_preflight_rejected', action_id=action.action_id,
+                               reason=self._dispatch_block, observed_page=fresh.state_str)
+                    return False
             if self.creation_progress is not None:
                 snapshot = snapshot_from_device(self.run_id, self.state.state_version, fresh)
                 if not creation_stage_ready(self.creation_progress, self.state, snapshot):
@@ -594,6 +631,11 @@ class AndroidRuntime:
         self.state = self.state.apply_execution(record)
         evidence = verified_event_ref(self.output, event_log) if page else None
         self.write('InputManager', 'execution_record', record=asdict(record), evidence_ref=evidence)
+        if self._active_follow_up is not None:
+            if not record.dispatched:
+                self.finish('BLOCKED', self._dispatch_block or 'follow_up_not_dispatched')
+                return
+            self._attempted_follow_ups |= {self._active_follow_up.family_action}
         if not record.dispatched and (self._dispatch_block or self._guidance_budget is not None):
             if (self._dispatch_block and self.candidate is not None
                     and action.widget_id == self.candidate.target_widget_id):
@@ -612,6 +654,13 @@ class AndroidRuntime:
             page, evidence = self._tutorial_observation(action, page, evidence, event_log,
                                                        native_event_ref)
         assessment = assess(rule, self.state, page, evidence)
+        if self._active_follow_up is not None:
+            self.write('Oracle', 'step_assessed', assessment=asdict(assessment))
+            self.state = merge_assessment(self.state, assessment)
+            reason = ('The follow-up produced an observed UI change' if assessment.status == 'PASS'
+                      else 'The follow-up did not establish a UI change')
+            self.finish(assessment.status, reason, evidence_ref=evidence)
+            return
         if assessment.status == 'UNKNOWN':
             assessment = self._observe_again(action, rule, page, event_log.device, evidence)
         self.write('Oracle', 'step_assessed', assessment=asdict(assessment))
@@ -624,7 +673,7 @@ class AndroidRuntime:
             self.passed.append(rule.kind)
             if self.state.current_subgoal is None:
                 self.write('Graph', 'planned_steps_observed', observed_rules=tuple(self.passed))
-                self._finish_goal(page, evidence, getattr(event_log, 'device', None))
+                self._finish_goal(page, evidence, getattr(event_log, 'device', None), device_state)
         elif assessment.status == 'FAIL' and (self.state.current_subgoal or '').startswith('generate:'):
             self.feedback = Feedback(uuid4().hex, self.run_id, self.state.goal_id, action.action_id,
                                      self.state.state_version, 'DATA_FAILURE',
@@ -660,7 +709,7 @@ class AndroidRuntime:
                               before, page, before_ref, evidence, event_ref)
         self.goal_observations += (row,)
 
-    def _finish_goal(self, page, evidence, device):
+    def _finish_goal(self, page, evidence, device, device_state=None):
         if self.goal_contract is None:
             self.finish('UNKNOWN', 'No frozen goal-level contract')
             return
@@ -684,7 +733,40 @@ class AndroidRuntime:
             self.state = apply_goal_assessment(self.state, verdict)
         elif verdict.status == 'FAIL':
             self.state = self.state.finish(GoalStatus.FAIL)
+        parent, options = self.state, self._follow_up_options
         self.finish(verdict.status, verdict.reason)
+        if verdict.status == 'PASS' and options:
+            self._start_follow_up(parent, device_state, page, evidence, options)
+
+    def _start_follow_up(self, parent, device_state, page, evidence, options):
+        reason = 'follow_up_no_live_untried_click'
+        if parent.budget.events_left <= 0:
+            reason = 'follow_up_event_budget_exhausted'
+        elif page.state_id == self.before.state_id:
+            reason = 'follow_up_destination_unchanged'
+        else:
+            for option in options:
+                identity = live_click_identity(device_state, page, option)
+                if (identity is None or identity in self._attempted_follow_ups
+                        or previously_attempted(self.utg, identity)):
+                    continue
+                self._active_follow_up = GuidanceFollowUp(parent.goal_id, page.state_id, option, identity)
+                step = f'click:{option.widget_id}'
+                self.state = GoalState(self.run_id, f'{parent.goal_id}:follow-up', page.state_version,
+                                       subgoals=(step,), budget=parent.budget,
+                                       goal_description=f'Explore {option.label}')
+                self.passed = []
+                self.write('Planner', 'follow_up_planned', target=asdict(option),
+                           state_id=page.state_id, evidence_ref=evidence)
+                return
+        self.write('Planner', 'follow_up_skipped', parent_goal_id=parent.goal_id,
+                   reason=reason, state_id=page.state_id, evidence_ref=evidence)
+
+    def _follow_up_is_live(self, device_state, snapshot):
+        follow_up = self._active_follow_up
+        return (snapshot.state_id == follow_up.page_id
+                and live_click_identity(device_state, snapshot, follow_up.action) == follow_up.family_action
+                and not previously_attempted(self.utg, follow_up.family_action))
 
     def _advance_creation(self, entity, page, evidence):
         progress = self.creation_progress

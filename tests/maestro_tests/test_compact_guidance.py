@@ -32,7 +32,8 @@ class TestCompactGuidance:
             return self.runtime.select(self.utg, current_state=current, retry=retry)
 
     @pytest.mark.parametrize('alias_label', ("navigate to 'Schedule' tab",
-                                            "navigate to 'Schedule' via bottom bar"))
+                                            "navigate to 'Schedule' via bottom bar",
+                                            'navigate to Schedule bottom tab'))
     def test_actual_source_aliases_keep_viable_route_then_switch_to_distinct_goal(self, alias_label):
         from dataclasses import replace
         from maestro.android_bridge import GuidanceSource
@@ -270,8 +271,8 @@ class TestCompactGuidance:
 
         assert [item['candidate_id'] for item in self.backend.requests[-1].payload['candidates']] == ['c2']
 
-    @pytest.mark.parametrize('near_route, offered', [(1, ['c2']), (2, ['c2', 'c3'])])
-    def test_only_best_observed_follow_up_yield_is_offered(self, near_route, offered):
+    @pytest.mark.parametrize('near_route', [1, 2])
+    def test_observed_follow_ups_are_ranked_without_hiding_a_different_destination(self, near_route):
         from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
         from maestro.schemas import ActionKind
 
@@ -293,7 +294,7 @@ class TestCompactGuidance:
             assert self.select((shallow, near, far), live) == near
 
         items = self.backend.requests[-1].payload['candidates']
-        assert [item['candidate_id'] for item in items] == offered
+        assert [item['candidate_id'] for item in items] == ['c2', 'c3']
         trigger = next(row for row in self.case.trace() if row['event'] == 'low_growth')
         assert trigger['coverage_candidate_count'] == 2
         assert items[0]['coverage_score'] == 1 / (near_route + 1)
@@ -306,6 +307,37 @@ class TestCompactGuidance:
                 self.backend.responses['goal_selection'] = {'candidate_id': 'c3'}
                 assert self.select((shallow, near, far), live, retry=True) == far
             assert [item['candidate_id'] for item in self.backend.requests[-1].payload['candidates']] == ['c3']
+
+    def test_due_to_route_evidence_a_different_native_navigation_remains_a_choice(self):
+        from dataclasses import replace
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        schedule, live = self.candidate(1, 'schedule', 'Navigate to Schedule')
+        alias = replace(schedule, candidate_id='c2', function='Navigate to Schedule bottom tab')
+        log, _ = self.candidate(3, 'log', 'Navigate to Log')
+        tutorial, _ = self.candidate(4, 'confirm', 'Confirm tutorial')
+        schedule, alias, log = tuple(
+            replace(c, navigation_identity=('app/.Main', c.widgets[0].resource_id, ('native',)))
+            for c in (schedule, alias, log))
+        self.utg.maestro_route_costs = lambda: {3: 2, 4: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c3'}
+        follow_up = (FollowUpAction(ActionKind.CLICK, 'w1', 'app:id/plan', 'Plan activity'),)
+        evidence = {
+            'c1': GuidanceEvidence('observed_transition', 1, follow_up_actions=follow_up),
+            'c2': GuidanceEvidence('observed_transition', 1, follow_up_actions=follow_up),
+            'c3': GuidanceEvidence('observed_transition', 0),
+            'c4': GuidanceEvidence('untried'),
+        }
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((schedule, alias, log, tutorial), live) == log
+
+        items = self.backend.requests[-1].payload['candidates']
+        assert [item['candidate_id'] for item in items] == ['c1', 'c3']
+        trigger = next(row for row in self.case.trace() if row['event'] == 'low_growth')
+        assert trigger['coverage_candidate_count'] == 1
+        assert trigger['duplicate_candidates'] == [{'discarded_candidate_id': 'c2', 'kept_candidate_id': 'c1'}]
 
     def test_planner_distinguishes_an_unknown_destination_from_exhausted_known_destination(self):
         from maestro.guidance_evidence import GuidanceEvidence
@@ -409,8 +441,8 @@ class TestCompactGuidance:
             expected = first if arrived else backup
             self.backend.responses['goal_selection'] = {'candidate_id': expected.candidate_id}
             assert self.select((first, backup), first_page if arrived else current) == expected
-            assert [item['candidate_id'] for item in self.backend.requests[-1].payload['candidates']] == [
-                expected.candidate_id]
+            assert [item['candidate_id'] for item in self.backend.requests[-1].payload['candidates']] == (
+                ['c1', 'c2'] if arrived else ['c2'])
 
             self.runtime.finish('UNKNOWN', 'test fixture ended', mark_attempted=False)
             self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}

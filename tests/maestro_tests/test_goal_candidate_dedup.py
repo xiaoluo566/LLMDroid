@@ -49,7 +49,8 @@ class GoalCandidateDedupTests(unittest.TestCase):
     def test_trusted_navigation_aliases_share_the_real_action(self):
         first = replace(candidate('c1', 'navigate to schedule'),
                         navigation_identity=('app/.Main', 'app:id/schedule', ('native', 'Button', '', None)))
-        labels = ("navigate to 'Schedule' tab", 'navigate to Schedule tab', "navigate to 'Schedule'")
+        labels = ("navigate to 'Schedule' tab", 'navigate to Schedule tab', "navigate to 'Schedule'",
+                  'navigate to Schedule bottom tab', "navigate to 'Schedule' bottom navigation tab")
         aliases = tuple(replace(first, candidate_id=f'alias{i}', state_id=f'state{i}', function=label)
                         for i, label in enumerate(labels, 2))
         kept, duplicates = goal_selection.deduplicate_candidates((first, *aliases))

@@ -17,6 +17,7 @@ const labels = {
   request_failed: '请求失败', action_rejected: '动作校验失败',
   guidance_choice_rejected: '引导选择被拒绝', goal_preparation_blocked: '目标准备受阻',
   stage_planned: '追加阶段', visual_assessed: '视觉验收', goal_observation_rejected: '证据校验失败',
+  follow_up_planned: '规划后续探索', follow_up_skipped: '跳过后续探索', follow_up_finished: '后续探索判定',
 };
 const state = {
   data: null, selected: null, side: 'after', selectedPage: null,

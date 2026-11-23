@@ -103,6 +103,25 @@ class ExplorationViewerTests(unittest.TestCase):
         self.assertEqual('CLICK', action['agent_events']['Data'][0]['summary'])
         self.assertEqual('maestro', action['phase'])
 
+    def test_follow_up_replay_links_the_live_plan_to_its_native_action(self):
+        self.put('events/event_01.json', {'tag': '01', 'start_state': 'schedule', 'stop_state': 'filters',
+                                        'event': {'event_type': 'touch'}})
+        self.put_lines('maestro-trace.jsonl', [
+            {'seq': 1, 'role': 'Planner', 'event': 'follow_up_planned', 'goal_id': 'child',
+             'parent_goal_id': 'parent', 'target': {'label': 'Filter', 'resource_id': 'app:id/filter'}},
+            {'seq': 2, 'role': 'Data', 'event': 'action_proposed', 'goal_id': 'child',
+             'action': {'action_id': 'a', 'kind': 'CLICK'}},
+            {'seq': 3, 'role': 'InputManager', 'event': 'execution_record', 'goal_id': 'child',
+             'record': {'action_id': 'a', 'dispatched': True}, 'evidence_ref': 'events/event_01.json'},
+            {'seq': 4, 'role': 'Oracle', 'event': 'follow_up_finished', 'goal_id': 'child',
+             'action_id': 'a', 'status': 'PASS', 'reason': 'UI changed'},
+        ])
+        action, = read_run(self.root)['rows']
+        agent_events = action['agent_events']
+        self.assertEqual('Filter', agent_events['Planner'][0]['summary'])
+        self.assertEqual('CLICK', agent_events['Data'][0]['summary'])
+        self.assertEqual('PASS', agent_events['Oracle'][0]['status'])
+
     def test_bad_or_ambiguous_rows_do_not_hide_the_replay_or_invent_attribution(self):
         self.put('exploration/status.json', {'mode': 'live'})
         self.put_lines('exploration/timeline.jsonl', [

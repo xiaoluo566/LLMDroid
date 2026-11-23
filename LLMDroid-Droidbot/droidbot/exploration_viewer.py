@@ -20,6 +20,7 @@ AGENT_OUTPUTS = {
     'goal_selected', 'plan_ready', 'navigation_result', 'navigation_anchor_rejected',
     'selection_empty', 'selection_rejected', 'guidance_choice_rejected',
     'goal_preparation_blocked', 'goal_already_satisfied', 'plan_rejected', 'stage_planned',
+    'follow_up_planned', 'follow_up_skipped', 'follow_up_finished',
     'action_proposed', 'action_rejected', 'response', 'request_failed',
     'goal_rule_frozen', 'rule_frozen', 'step_assessed', 'goal_assessed',
     'goal_verdict_rejected', 'goal_observation_rejected', 'visual_assessed',
@@ -193,6 +194,9 @@ def _output_summary(row):
     if event == 'action_proposed':
         action = _object(row.get('action'))
         return ' · '.join(filter(None, (_short(action.get('kind')), _short(action.get('widget_id')))))
+    if event == 'follow_up_planned':
+        target = _object(row.get('target'))
+        return _short(target.get('label') or target.get('resource_id'))
     if event in {'goal_rule_frozen', 'rule_frozen'}:
         rule = _object(row.get('rule') or row.get('contract'))
         return _short(rule.get('kind'))
