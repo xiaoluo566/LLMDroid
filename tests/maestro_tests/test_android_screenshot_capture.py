@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 import subprocess
 import sys
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -121,8 +122,10 @@ def test_consecutive_snapshots_preserve_distinct_screen_evidence(tmp_path):
     before, after = png_bytes('red'), png_bytes('green')
     device.adb.screencap.side_effect = [before, after]
 
-    before_path = Path(device.take_screenshot())
-    after_path = Path(device.take_screenshot())
+    with patch('droidbot.device.datetime') as clock:
+        clock.now.return_value = datetime(2026, 11, 23, 12, 0, 0)
+        before_path = Path(device.take_screenshot())
+        after_path = Path(device.take_screenshot())
 
     assert before_path != after_path
     assert before_path.read_bytes() == before

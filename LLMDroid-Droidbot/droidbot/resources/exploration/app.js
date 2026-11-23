@@ -9,11 +9,24 @@ const labels = {
   editable: '输入框', scroller: '滑动区域', clickable: '可点击控件',
   goal_selected: '选择目标', goal_assessed: '目标判定', goal_finished: '目标结束',
   action_proposed: '动作提案', execution_record: '设备执行',
+  navigation_result: '到达检查', navigation_anchor_rejected: '入口检查受阻',
+  plan_ready: '生成步骤', plan_rejected: '计划校验失败', selection_empty: '候选为空',
+  goal_already_satisfied: '目标已满足', selection_rejected: '选目标失败',
+  step_assessed: '步骤判定', rule_frozen: '确认验收规则', goal_rule_frozen: '确定目标验收规则',
+  goal_verdict_rejected: '目标判定失败', response: '模型输出',
+  request_failed: '请求失败', action_rejected: '动作校验失败',
+  guidance_choice_rejected: '引导选择被拒绝', goal_preparation_blocked: '目标准备受阻',
+  stage_planned: '追加阶段', visual_assessed: '视觉验收', goal_observation_rejected: '证据校验失败',
 };
 const state = {
   data: null, selected: null, side: 'after', selectedPage: null,
-  highlight: null, following: true, playback: null, lastResponse: null,
+  marker: null, highlight: null, following: true, playback: null, lastResponse: null,
 };
+const roleLabels = { Planner: '规划', Data: '数据与动作', Oracle: '验收' };
+const verdictLabels = new Map([
+  ['PASS', '通过'], ['FAIL', '失败'], ['UNKNOWN', '待确认'], ['BLOCKED', '受阻'], ['SKIPPED', '已跳过'],
+]);
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
 function nameOf(value) {
   const key = String(value || '').toLowerCase();
@@ -22,6 +35,7 @@ function nameOf(value) {
 
 function timeOf(value) {
   const str = String(value || '');
+  if (str.includes('T') && Number.isFinite(Date.parse(str))) return clock.format(new Date(str));
   const match = str.match(/[T_](\d{2}):?(\d{2}):?(\d{2})/);
   return match ? match.slice(1).join(':') : str;
 }
@@ -55,6 +69,8 @@ function tag(text, className = 'tag') {
 
 function rows() { return state.data?.rows || []; }
 function selectedRow() { return rows().find(row => row.seq === state.selected); }
+function markers() { return state.data?.guidance_markers || []; }
+function selectedMarker() { return markers().find(marker => marker.seq === state.marker); }
 
 function viewFor(row, side) {
   const exact = row?.[side + '_view'];
@@ -74,6 +90,7 @@ function stopPlayback() {
 }
 
 function choose(row, side = 'after') {
+  state.marker = null;
   state.selected = row?.seq ?? null;
   state.side = row && !viewFor(row, side) && viewFor(row, 'before') ? 'before' : side;
   state.selectedPage = null;
@@ -84,6 +101,15 @@ function showRow(row) {
   stopPlayback();
   state.following = false;
   choose(row);
+  render();
+}
+
+function showMarker(marker) {
+  stopPlayback();
+  state.following = false;
+  const row = rows().find(row => row.seq === marker.row_seq);
+  choose(row);
+  state.marker = marker.seq;
   render();
 }
 
@@ -100,6 +126,7 @@ function step(delta) {
 
 function visibleRows() {
   const filter = el('timeline-filter').value;
+  if (filter === 'guidance') return [];
   if (filter === 'pages') return rows().filter(row => row.new_pages?.length);
   if (filter === 'controls') return rows().filter(row => row.new_controls?.length);
   return rows();
@@ -118,16 +145,49 @@ function counts() {
 function renderTimeline() {
   const list = visibleRows();
   const timeline = el('timeline');
-  const focusedSequence = timeline.contains(document.activeElement) ? document.activeElement.dataset.seq : null;
+  const focusedSequence = timeline.contains(document.activeElement) ? document.activeElement.dataset.entry : null;
   const scrollTop = timeline.scrollTop;
   let focusTarget = null;
   const fragment = document.createDocumentFragment();
+  const filter = el('timeline-filter').value;
+  const flags = filter === 'all' || filter === 'guidance' ? markers() : [];
+  const flagsByRow = new Map();
+  for (const marker of flags) {
+    if (!flagsByRow.has(marker.row_seq)) flagsByRow.set(marker.row_seq, []);
+    flagsByRow.get(marker.row_seq).push(marker);
+  }
+  const addFlag = marker => {
+    const li = document.createElement('li');
+    const entry = button('', 'timeline-entry guidance-entry', () => showMarker(marker));
+    entry.dataset.entry = 'guidance-' + marker.seq;
+    if (entry.dataset.entry === focusedSequence) focusTarget = entry;
+    if (marker.seq === state.marker) entry.setAttribute('aria-current', 'step');
+    const meta = tag('', 'timeline-meta');
+    const dot = tag('', 'guidance-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    const title = tag('', 'guidance-title');
+    title.append(dot, '低增长 · 模型引导');
+    meta.append(title, tag(timeOf(marker.tag), 'time'));
+    entry.append(meta);
+    if (Number.isInteger(marker.candidate_count)) {
+      entry.append(tag(marker.candidate_count + ' 个候选', 'marker-caption'));
+    }
+    li.append(entry);
+    fragment.append(li);
+  };
+  if (filter === 'guidance') {
+    [...flags].reverse().forEach(addFlag);
+  } else {
+    [...(flagsByRow.get(null) || [])].reverse().forEach(addFlag);
+  }
   for (const row of [...list].reverse()) {
+    [...(flagsByRow.get(row.seq) || [])].reverse().forEach(addFlag);
     const li = document.createElement('li');
     const entry = button('', 'timeline-entry', () => showRow(row));
     entry.dataset.seq = row.seq;
-    if (String(row.seq) === focusedSequence) focusTarget = entry;
-    if (row.seq === state.selected) entry.setAttribute('aria-current', 'step');
+    entry.dataset.entry = 'action-' + row.seq;
+    if (entry.dataset.entry === focusedSequence) focusTarget = entry;
+    if (row.seq === state.selected && state.marker === null) entry.setAttribute('aria-current', 'step');
     const meta = tag('', 'timeline-meta');
     meta.append(tag('#' + row.seq, 'row-number'), tag(timeOf(row.tag), 'time'));
     const heading = tag(describedAction(row), 'timeline-name');
@@ -142,8 +202,9 @@ function renderTimeline() {
   timeline.replaceChildren(fragment);
   timeline.scrollTop = state.following ? 0 : scrollTop;
   focusTarget?.focus({ preventScroll: true });
-  el('timeline-empty').hidden = list.length > 0;
-  el('timeline-empty').textContent = rows().length ? '当前筛选暂无记录。' : '等待实验记录。';
+  el('timeline-empty').hidden = list.length > 0 || flags.length > 0;
+  el('timeline-empty').textContent = filter === 'guidance' ? '这批实验暂无低增长触发记录。'
+    : rows().length ? '当前筛选暂无记录。' : '等待实验记录。';
 }
 
 function addBounds(target, bounds, width, height, className) {
@@ -196,7 +257,9 @@ function renderScreen(row) {
     element.setAttribute('aria-pressed', String(state.side === side));
   }
   const page = row && screenView(row);
-  el('screen-detail').textContent = page ? pageName(page) : '选择一条记录查看截图';
+  el('screen-detail').textContent = page
+    ? [pageName(page), state.marker !== null && '触发附近'].filter(Boolean).join(' · ')
+    : '选择一条记录查看截图';
   const image = el('screenshot');
   const source = imageUrl(page?.image);
   el('screen-frame').hidden = !source;
@@ -216,7 +279,14 @@ function inspectPage(row, pageId, side, highlight = null) {
   render();
 }
 
-function renderDetail(row) {
+function renderDetail(row, marker) {
+  el('details-title').textContent = marker ? '引导详情' : '本步详情';
+  if (marker) {
+    el('step-details').hidden = true;
+    el('details-empty').hidden = true;
+    el('step-number').textContent = timeOf(marker.tag);
+    return;
+  }
   el('step-details').hidden = !row;
   el('details-empty').hidden = Boolean(row);
   el('step-number').textContent = row ? '#' + row.seq : '—';
@@ -246,6 +316,49 @@ function renderDetail(row) {
     return item;
   });
   el('new-controls').replaceChildren(...controlItems);
+}
+
+function renderAgents(row, marker) {
+  el('agent-panel').hidden = !row && !marker;
+  if (!row && !marker) return;
+  const events = (marker || row).agent_events || {};
+  el('agent-context').textContent = marker
+    ? (marker.summary || '覆盖增长停滞后的引导窗口，含同轮候补。')
+    : '与当前动作关联的输出。目标上下文会标明。';
+  const cards = Object.entries(roleLabels).map(([role, label]) => {
+    const card = document.createElement('section');
+    card.className = 'agent-card';
+    card.dataset.role = role;
+    const title = document.createElement('h4');
+    title.append(role, tag(label, 'agent-role'));
+    card.append(title);
+    const records = events[role] || [];
+    if (!records.length) {
+      const empty = tag(marker ? '此引导暂无输出' : '此动作暂无输出', 'muted agent-empty');
+      card.append(empty);
+      return card;
+    }
+    const list = document.createElement('ol');
+    list.className = 'agent-events';
+    for (const record of records) {
+      const item = document.createElement('li');
+      const heading = tag('', 'agent-event-heading');
+      heading.append(tag(nameOf(record.event)));
+      if (record.status) {
+        const status = tag(verdictLabels.get(record.status) || record.status, 'agent-verdict');
+        status.dataset.status = record.status;
+        heading.append(status);
+      }
+      if (!marker && record.scope === 'goal') heading.append(tag('目标上下文', 'muted agent-scope'));
+      if (record.tag) heading.append(tag(timeOf(record.tag), 'muted agent-time'));
+      item.append(heading);
+      if (record.summary) item.append(tag(record.summary, 'agent-summary'));
+      list.append(item);
+    }
+    card.append(list);
+    return card;
+  });
+  el('agent-outputs').replaceChildren(...cards);
 }
 
 function renderGoals() {
@@ -281,7 +394,9 @@ function render() {
   counts();
   renderTimeline();
   renderScreen(row);
-  renderDetail(row);
+  const marker = selectedMarker();
+  renderDetail(row, marker);
+  renderAgents(row, marker);
   renderGoals();
 }
 
@@ -339,7 +454,10 @@ async function refresh() {
       state.data = data;
       state.lastResponse = body;
       const latest = rows().at(-1);
-      if (!selectedRow() || (state.following && latest?.seq !== oldLatest)) {
+      const marker = selectedMarker();
+      if (marker && marker.row_seq !== state.selected) {
+        state.selected = marker.row_seq;
+      } else if (!marker && (!selectedRow() || (state.following && latest?.seq !== oldLatest))) {
         choose(data.mode === 'live' ? latest : (state.following ? latest : rows()[0]));
       }
       render();

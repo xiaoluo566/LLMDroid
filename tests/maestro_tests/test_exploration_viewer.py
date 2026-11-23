@@ -22,6 +22,119 @@ class ExplorationViewerTests(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(json.dumps(data), encoding='utf-8')
 
+    def put_lines(self, name, rows):
+        file = self.root / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+
+    def test_trace_is_joined_to_exact_native_action_and_guidance_markers(self):
+        self.put('manifest.json', {'started_at': '2026-11-23T04:00:00+00:00'})
+        self.put('exploration/status.json', {'mode': 'finished'})
+        self.put_lines('exploration/timeline.jsonl', [
+            {'seq': seq, 'tag': f'2026-11-23_1200{second}', 'before': 'a', 'after': 'a',
+             'phase': 'maestro' if seq in (3, 4) else 'explore'}
+            for seq, second in ((1, '00'), (2, '04'), (3, '10'), (4, '14'), (5, '19'))
+        ])
+        self.put_lines('maestro-trace.jsonl', [
+            {'seq': seq, 'timestamp': f'2026-11-23T04:00:{second}+00:00', 'role': role, 'event': event,
+             'run_id': 'run', **details}
+            for seq, second, role, event, details in (
+                (1, '07', 'Policy', 'low_growth', {'candidate_count': 2}),
+                (2, '08', 'Planner', 'goal_selected', {'goal_id': 'g', 'source': {'function': 'Open category'}}),
+                (3, '09', 'Data', 'action_proposed', {'goal_id': 'g', 'action': {
+                    'action_id': 'a1', 'kind': 'TEXT', 'widget_id': 'w1', 'value': 'hide private text'}}),
+                (4, '13', 'InputManager', 'execution_record', {'goal_id': 'g', 'record': {'action_id': 'a1'},
+                    'evidence_ref': 'events/event_2026-11-23_120010.json'}),
+                (5, '13', 'Oracle', 'step_assessed', {'goal_id': 'g', 'assessment': {'action_id': 'a1', 'status': 'PASS'}}),
+                (6, '14', 'Data', 'action_proposed', {'goal_id': 'g', 'action': {'action_id': 'a2', 'kind': 'CLICK'}}),
+                (7, '16', 'InputManager', 'execution_record', {'goal_id': 'g', 'record': {'action_id': 'a2'},
+                    'evidence_ref': 'events/event_2026-11-23_120014.json'}),
+                (8, '16', 'Oracle', 'step_assessed', {'goal_id': 'g', 'assessment': {'action_id': 'a2', 'status': 'UNKNOWN'}}),
+                (9, '17', 'Oracle', 'response', {'goal_id': 'g', 'request_id': 'run:g:a1:oracle:2',
+                    'proposal': {'kind': 'UI_CHANGE'}}),
+                (10, '17', 'Policy', 'guidance_retry', {'candidate_count': 1}),
+                (11, '18', 'Planner', 'response', {'request_id': 'r', 'proposal': {'candidate_id': 'x', 'raw': 'secret reply'}}),
+                (12, '18', 'Oracle', 'goal_verdict_rejected', {'goal_id': 'g', 'error_type': 'APITimeoutError'}),
+                (13, '21', 'Policy', 'low_growth', {'candidate_count': 0}),
+                (14, '22', 'Planner', 'selection_empty', {'reason': 'no_known_utg_path'}),
+            )
+        ])
+        data = read_run(self.root)
+        first, ordinary, first_action, second_action, after = data['rows']
+        self.assertEqual([{}, {}, {}], [row['agent_events'] for row in (first, ordinary, after)])
+        for action, proposal, status in ((first_action, 3, 'PASS'), (second_action, 6, 'UNKNOWN')):
+            roles = action['agent_events']
+            self.assertEqual('goal', roles['Planner'][0]['scope'])
+            self.assertIn('Open category', roles['Planner'][0]['summary'])
+            self.assertEqual([proposal], [record['seq'] for record in roles['Data']])
+            self.assertEqual('action', roles['Data'][0]['scope'])
+            step, *responses, verdict = roles['Oracle']
+            self.assertEqual((status, 'action'), (step['status'], step['scope']))
+            self.assertEqual(('APITimeoutError', 'goal'), (verdict['summary'], verdict['scope']))
+            expected = ['UI_CHANGE'] if action is first_action else []
+            self.assertEqual(expected, [record['summary'] for record in responses])
+        red, last = data['guidance_markers']
+        self.assertEqual((1, 2, 2), (red['seq'], red['row_seq'], red['candidate_count']))
+        self.assertEqual((13, 5, 0), (last['seq'], last['row_seq'], last['candidate_count']))
+        self.assertEqual('selection_empty', last['agent_events']['Planner'][0]['event'])
+        self.assertNotIn('hide private text', json.dumps(data))
+        self.assertNotIn('secret reply', json.dumps(data))
+
+    def test_archive_join_and_pending_live_marker_without_a_device_action(self):
+        self.put_lines('maestro-trace.jsonl', [
+            {'seq': 1, 'timestamp': '2026-11-23T04:00:10Z', 'role': 'Policy',
+             'event': 'low_growth', 'candidate_count': 1},
+            {'seq': 2, 'timestamp': '2026-11-23T04:00:11Z', 'role': 'Planner', 'event': 'goal_selected',
+             'goal_id': 'g', 'source': {'function': 'Search'}},
+            {'seq': 3, 'timestamp': '2026-11-23T04:00:12Z', 'role': 'Data', 'event': 'action_proposed',
+             'goal_id': 'g', 'action': {'action_id': 'action-1', 'kind': 'CLICK'}},
+            {'seq': 4, 'timestamp': '2026-11-23T04:00:13Z', 'role': 'InputManager', 'event': 'execution_record',
+             'goal_id': 'g', 'record': {'action_id': 'action-1'}, 'evidence_ref': 'events/event_01.json'}
+        ])
+        data = read_run(self.root)
+        self.assertEqual([], data['rows'])
+        marker, = data['guidance_markers']
+        self.assertIsNone(marker['row_seq'])
+        self.assertEqual('guidance', marker['agent_events']['Data'][0]['scope'])
+        self.put('events/event_01.json', {'tag': '01', 'start_state': 'a', 'stop_state': 'b',
+                                         'event': {'event_type': 'touch'}})
+        data = read_run(self.root)
+        action, = data['rows']
+        self.assertEqual('CLICK', action['agent_events']['Data'][0]['summary'])
+        self.assertEqual('maestro', action['phase'])
+
+    def test_bad_or_ambiguous_rows_do_not_hide_the_replay_or_invent_attribution(self):
+        self.put('exploration/status.json', {'mode': 'live'})
+        self.put_lines('exploration/timeline.jsonl', [
+            {'seq': seq, 'tag': '2026-11-23_120010', 'phase': 'maestro'} for seq in (1, 2)
+        ])
+        path = 'maestro-trace.jsonl'
+        self.put_lines(path, [
+            {'seq': 1, 'timestamp': 'not-a-date', 'role': 'Policy', 'event': 'low_growth',
+             'candidate_count': 1, 'run_id': 'r'},
+            {'seq': 2, 'role': 'Oracle', 'event': 'goal_assessed', 'assessment': ['invalid']},
+            {'seq': 3, 'role': ['invalid'], 'event': 'response'},
+            {'seq': 4, 'role': 'Planner', 'event': 'goal_selected', 'goal_id': 'g', 'run_id': 'r',
+             'source': {'function': 'Search'}},
+            {'seq': 5, 'role': 'Data', 'event': 'action_proposed', 'goal_id': 'g', 'run_id': 'another-run',
+             'action': {'action_id': 'a', 'kind': 'CLICK'}},
+            {'seq': 'invalid', 'role': 'Data', 'event': 'action_proposed', 'goal_id': 'g', 'run_id': 'r',
+             'action': {'action_id': 'a', 'kind': 'CLICK'}},
+            {'seq': 7, 'role': 'InputManager', 'event': 'execution_record', 'goal_id': 'g', 'run_id': 'r',
+             'record': {'action_id': 'a'}, 'evidence_ref': 'events/event_2026-11-23_120010.json'},
+            {'seq': 8, 'role': 'Data', 'event': 'action_proposed', 'goal_id': 'g', 'run_id': 'r',
+             'action': {'action_id': 'a', 'kind': 'CLICK'}},
+            'not an object',
+        ])
+        with (self.root / path).open('a', encoding='utf-8') as stream:
+            stream.write('{"seq":9')
+        data = read_run(self.root)
+        self.assertEqual([{}, {}], [row['agent_events'] for row in data['rows']])
+        marker, = data['guidance_markers']
+        self.assertIsNone(marker['row_seq'])
+        self.assertEqual([4], [out['seq'] for out in marker['agent_events']['Planner']])
+        self.assertEqual([8], [out['seq'] for out in marker['agent_events']['Data']])
+
     def test_live_observations_are_retained_after_finish(self):
         self.put('exploration/status.json', {'mode': 'live'})
         log = self.root / 'exploration/timeline.jsonl'

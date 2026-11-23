@@ -6,6 +6,7 @@ import sys
 import time
 from datetime import datetime
 from io import BytesIO
+from uuid import uuid4
 
 from PIL import Image
 
@@ -766,7 +767,7 @@ class Device(object):
         if self.output_dir is None:
             return None
 
-        tag = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f")
+        tag = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f") + '_' + uuid4().hex
         local_image_dir = os.path.join(self.output_dir, 'temp')
         os.makedirs(local_image_dir, exist_ok=True)
 

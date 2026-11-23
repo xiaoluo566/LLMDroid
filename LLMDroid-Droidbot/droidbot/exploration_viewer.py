@@ -4,6 +4,9 @@ import argparse
 import json
 import mimetypes
 import shutil
+from bisect import bisect_right
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlsplit
@@ -12,6 +15,15 @@ from urllib.parse import quote, unquote, urlsplit
 ASSETS = Path(__file__).parent / 'resources' / 'exploration'
 IMAGE_DIRS = {('states',), ('exploration', 'screenshots'), ('maestro-observations', 'screenshots')}
 GOAL_EVENTS = {'goal_selected', 'action_proposed', 'execution_record', 'goal_assessed', 'goal_finished'}
+AGENT_ROLES = {'Planner', 'Data', 'Oracle'}
+AGENT_OUTPUTS = {
+    'goal_selected', 'plan_ready', 'navigation_result', 'navigation_anchor_rejected',
+    'selection_empty', 'selection_rejected', 'guidance_choice_rejected',
+    'goal_preparation_blocked', 'goal_already_satisfied', 'plan_rejected', 'stage_planned',
+    'action_proposed', 'action_rejected', 'response', 'request_failed',
+    'goal_rule_frozen', 'rule_frozen', 'step_assessed', 'goal_assessed',
+    'goal_verdict_rejected', 'goal_observation_rejected', 'visual_assessed',
+}
 
 
 def _json(path):
@@ -135,23 +147,218 @@ def _archive_rows(run, pages):
         views = observations.get(path.relative_to(run).as_posix(), {})
         rows.append({'seq': len(rows) + 1, 'tag': entry.get('tag', path.stem),
                      'before': before, 'after': after, 'new_pages': new_pages, 'new_controls': [],
-                     'action': action, 'phase': 'maestro' if views else 'unknown', **views})
+                     'action': action, 'phase': 'maestro' if views else 'unknown',
+                     '_event_ref': path.relative_to(run).as_posix(), **views})
     return rows
 
 
-def _goal_events(run):
-    for row in _lines(run / 'maestro-trace.jsonl'):
+def _goal_events(trace):
+    for row in trace:
         event = row.get('event')
-        if event not in GOAL_EVENTS:
+        if not isinstance(event, str) or event not in GOAL_EVENTS:
             continue
-        source = row.get('source') or {}
-        assessment = row.get('assessment') or {}
-        action = row.get('action') or {}
-        summary = (source.get('function') or assessment.get('reason') or row.get('reason')
-                   or action.get('kind') or row.get('evidence_ref') or '')
+        source = _object(row.get('source'))
+        assessment = _object(row.get('assessment'))
+        action = _object(row.get('action'))
+        summary = _short(source.get('function') or assessment.get('reason') or row.get('reason')
+                         or action.get('kind') or row.get('evidence_ref'))
         yield {'seq': row.get('seq'), 'tag': row.get('timestamp'), 'role': row.get('role'),
                'event': event, 'goal_id': row.get('goal_id'), 'summary': summary,
                'status': assessment.get('status') or row.get('status')}
+
+
+def _object(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _short(value):
+    return value[:320] if isinstance(value, str) else ''
+
+
+def _plan_steps(row):
+    value = row.get('steps') or _object(row.get('proposal')).get('subgoals')
+    if not isinstance(value, list):
+        return ''
+    return ' → '.join(_short(step) for step in value[:8] if isinstance(step, str))
+
+
+def _output_summary(row):
+    event = row['event']
+    if event in {'goal_selected', 'plan_ready'}:
+        return ' · '.join(filter(None, (_short(_object(row.get('source')).get('function')), _plan_steps(row))))
+    if event == 'navigation_result':
+        if row.get('arrived') is True:
+            return '已在实时页面确认目标控件' if row.get('arrival_source') == 'live_anchor' else '已到达目标页面'
+        return _short(row.get('reason')) or '未到达目标页面'
+    if event == 'action_proposed':
+        action = _object(row.get('action'))
+        return ' · '.join(filter(None, (_short(action.get('kind')), _short(action.get('widget_id')))))
+    if event in {'goal_rule_frozen', 'rule_frozen'}:
+        rule = _object(row.get('rule') or row.get('contract'))
+        return _short(rule.get('kind'))
+    if event == 'response':
+        proposal = _object(row.get('proposal'))
+        return (_plan_steps(row) or _short(proposal.get('candidate_id')) or
+                _short(proposal.get('kind')) or _short(proposal.get('status')))
+    details = _object(row.get('assessment') or row.get('visual'))
+    return (_short(details.get('reason')) or _short(row.get('reason')) or
+            _short(row.get('error_type')) or _short(row.get('function')) or _plan_steps(row))
+
+
+def _agent_output(row):
+    role, event, seq = row.get('role'), row.get('event'), row.get('seq')
+    if (not isinstance(role, str) or role not in AGENT_ROLES or
+            not isinstance(event, str) or event not in AGENT_OUTPUTS or
+            type(seq) is not int or seq <= 0):
+        return None
+    assessment = _object(row.get('assessment') or row.get('visual'))
+    return {'seq': seq, 'tag': row.get('timestamp'), 'event': event,
+            'summary': _output_summary(row),
+            'status': _short(assessment.get('status') or row.get('status')) or None,
+            'goal_id': row.get('goal_id')}
+
+
+def _action_key(row):
+    action_id = (row.get('action_id') or _object(row.get('action')).get('action_id')
+                 or _object(row.get('assessment')).get('action_id') or _object(row.get('record')).get('action_id'))
+    goal_id = row.get('goal_id')
+    if isinstance(action_id, str) and isinstance(goal_id, str):
+        return _run_id(row), goal_id, action_id
+    # Step Oracle request IDs encode the run, goal, action and revision.
+    run_id, request = _run_id(row), row.get('request_id')
+    if run_id and isinstance(goal_id, str) and isinstance(request, str) and row.get('role') == 'Oracle':
+        prefix = f'{run_id}:{goal_id}:'
+        candidate, separator, revision = request.removeprefix(prefix).rpartition(':oracle:')
+        if request.startswith(prefix) and candidate and separator and revision.isdecimal():
+            return run_id, goal_id, candidate
+    return None
+
+
+def _run_id(row):
+    run_id = row.get('run_id')
+    return run_id if isinstance(run_id, str) else None
+
+
+def _group_output(group, row, output, scope):
+    group.setdefault(row['role'], []).append({**output, 'scope': scope})
+
+
+def _trace_time(value):
+    try:
+        stamp = datetime.fromisoformat(value.removesuffix('Z') + '+00:00' if value.endswith('Z') else value)
+    except (AttributeError, ValueError):
+        return None
+    return stamp if stamp.tzinfo else None
+
+
+def _native_time(value):
+    try:
+        return datetime.strptime(value.removeprefix('event_'), '%Y-%m-%d_%H%M%S')
+    except (AttributeError, ValueError):
+        return None
+
+
+def _row_time_index(run, rows, trace):
+    initial = _trace_time(_object(_json(run / 'manifest.json')).get('started_at'))
+    if initial is None:
+        initial = next((_trace_time(row.get('timestamp')) for row in trace
+                        if row.get('role') == 'Runner' and row.get('event') == 'start'), None)
+    local_start = next((stamp for row in rows if (stamp := _native_time(row.get('tag')))), None)
+    zone = None
+    # Older native journals use wall time without an offset. Recover it from the
+    # first event and the run start so copied archives keep the same timeline.
+    if initial is not None and local_start is not None:
+        difference = (local_start - initial.astimezone(timezone.utc).replace(tzinfo=None)).total_seconds()
+        minutes = round(difference / 900) * 15
+        if abs(minutes) <= 14 * 60 and abs(difference - minutes * 60) < 120:
+            zone = timezone(timedelta(minutes=minutes))
+    index = []
+    for row in rows:
+        tag = row.get('tag')
+        stamp = _trace_time(tag) or _native_time(tag)
+        if stamp is not None and type(row.get('seq')) is int:
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=zone) if zone is not None else stamp.astimezone()
+            index.append((stamp, row['seq']))
+    return sorted(index)
+
+
+def _marker_row(stamp, time_index):
+    if stamp is None or not time_index:
+        return None
+    since = bisect_right(time_index, (stamp, float('inf')))
+    return time_index[max(0, since - 1)][1]
+
+
+def _trace_replay(run, rows, trace):
+    time_index = _row_time_index(run, rows, trace)
+    by_ref = {}
+    for row in rows:
+        tag = row.get('tag')
+        ref = row.pop('_event_ref', None)
+        if not ref and isinstance(tag, str):
+            ref = f'events/event_{tag}.json'
+        if ref:
+            by_ref[ref] = row if ref not in by_ref else None
+        row['agent_events'] = {}
+
+    action_rows, request_goals = {}, {}
+    for row in trace:
+        event = row.get('event')
+        if event == 'execution_record' and (key := _action_key(row)):
+            ref = row.get('evidence_ref')
+            if isinstance(ref, str) and (linked := by_ref.get(ref)):
+                if _object(row.get('record')).get('dispatched') is not False:
+                    previous = action_rows.get(key, linked)
+                    action_rows[key] = linked if previous is linked else None
+        if event == 'goal_selected':
+            request_id = _object(row.get('source')).get('request_id')
+            if isinstance(request_id, str) and isinstance(row.get('goal_id'), str):
+                request_goals[_run_id(row), request_id] = row['goal_id']
+
+    markers, active_markers = [], {}
+    actions, goals = defaultdict(list), defaultdict(list)
+    for row in trace:
+        run_id = _run_id(row)
+        if (row.get('role') == 'Policy' and row.get('event') == 'low_growth'
+                and type(row.get('seq')) is int):
+            stamp = _trace_time(row.get('timestamp'))
+            candidate_count = row.get('candidate_count')
+            marker = {'seq': row['seq'], 'tag': row.get('timestamp'),
+                      'row_seq': _marker_row(stamp, time_index),
+                      'summary': '覆盖增长放缓，触发模型指导',
+                      'candidate_count': candidate_count if type(candidate_count) is int else None,
+                      'agent_events': {}}
+            markers.append(marker)
+            active_markers[run_id] = marker
+        output = _agent_output(row)
+        if output is None:
+            continue
+        if marker := active_markers.get(run_id):
+            _group_output(marker['agent_events'], row, output, 'guidance')
+        if (key := _action_key(row)) is not None:
+            actions[key].append((row, output))
+        elif row['role'] == 'Planner' or row['event'] in {
+                'goal_rule_frozen', 'goal_assessed', 'goal_verdict_rejected'}:
+            request = row.get('request_id')
+            goal = row.get('goal_id')
+            if not isinstance(goal, str) and isinstance(request, str):
+                goal = request_goals.get((run_id, request))
+            if isinstance(goal, str):
+                goals[run_id, goal].append((row, output))
+
+    for key, row in action_rows.items():
+        if row is None:
+            continue
+        if row.get('phase') == 'unknown':
+            row['phase'] = 'maestro'
+        for scope, outputs in (('goal', goals[key[:2]]), ('action', actions[key])):
+            for trace_row, output in outputs:
+                record_scope = 'goal' if output['event'] == 'goal_assessed' else scope
+                _group_output(row['agent_events'], trace_row, output, record_scope)
+        for outputs in row['agent_events'].values():
+            outputs.sort(key=lambda output: output['seq'])
+    return markers
 
 
 def read_run(run):
@@ -174,8 +381,11 @@ def read_run(run):
         pages = _archive_pages(run)
         rows = _archive_rows(run, pages)
         mode = 'archive' if pages or rows else 'live'
+    trace = list(_lines(run / 'maestro-trace.jsonl'))
+    markers = _trace_replay(run, rows, trace)
     return {'run_name': run.name, 'mode': mode or 'archive', 'captured_controls': captured,
-            'rows': rows, 'pages': pages, 'goal_events': list(_goal_events(run))}
+            'rows': rows, 'pages': pages, 'goal_events': list(_goal_events(trace)),
+            'guidance_markers': markers}
 
 
 def create_server(run, port=8765):
