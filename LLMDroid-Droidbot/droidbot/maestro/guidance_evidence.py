@@ -1,5 +1,6 @@
 """Read exploration evidence without changing the UTG or autonomous policy."""
 from dataclasses import dataclass, replace
+from collections import Counter
 import re
 
 from .android_arrival import anchor_problem, candidate_origin
@@ -29,6 +30,42 @@ _PICKER_ITEM = re.compile(
 )
 _GENERIC_NAMES = {'', 'button', 'control', 'content', 'item', 'label', 'input', 'field', 'text'}
 _CONTAINER_SUFFIXES = {'container', 'layout', 'view', 'wrapper', 'scrim', 'backdrop', 'scroll', 'header'}
+_DISMISS_ACTION = re.compile(r'^(?:(?:cancel|dismiss|close|ignore|decline)\b|取消|关闭|忽略|拒绝)', re.I)
+_NEGATIVE_RESOURCE = re.compile(
+    r'^(?:(?:button )?(?:default )?negative(?: button)?|'
+    r'(?:cancel|dismiss|close|ignore|decline)(?: button)?)$', re.I)
+
+
+def stagnant_clusters(utg, *, window=40, min_transitions=12, dominance=0.5):
+    """Count only recent source states belonging to the UTG's target application."""
+    app = getattr(utg, 'app', None)
+    package = getattr(app, 'package_name', None)
+    if not package:
+        get_package = getattr(app, 'get_package_name', None)
+        package = get_package() if callable(get_package) else None
+    if not package or window <= 0:
+        return frozenset()
+    counts = Counter()
+    for transition in getattr(utg, 'transitions', ())[-window:]:
+        state = transition[0] if transition else None
+        activity = getattr(state, 'foreground_activity', None)
+        if not state or not isinstance(activity, str) or _package_name(state) != package:
+            continue
+        get_cluster = getattr(state, 'get_cluster', None)
+        cluster = get_cluster() if callable(get_cluster) else None
+        get_id = getattr(cluster, 'get_id', None)
+        cluster_id = get_id() if callable(get_id) else None
+        if cluster_id is not None:
+            counts[str(cluster_id)] += 1
+    total = sum(counts.values())
+    if total < min_transitions:
+        return frozenset()
+    return frozenset(cluster for cluster, count in counts.items() if count / total >= dominance)
+
+
+def dismiss_action(function, resource_id):
+    name = _control_name((resource_id or '').rpartition('/')[2])
+    return bool(_DISMISS_ACTION.match((function or '').strip()) or _NEGATIVE_RESOURCE.fullmatch(name))
 
 
 @dataclass(frozen=True)
@@ -357,12 +394,21 @@ def guidance_shortlist(candidates, summaries, limit=5):
                 limit -= 1
         ranked = observed
     else:
+        if first_entry is None and limit > 1:
+            unreached = [item for item in ranked if item[1].get('unreached_navigation')]
+            if unreached:
+                reserved = min(unreached, key=lambda item: (item[1]['route_actions'], item[1]['source_rank']))
+                ranked.remove(reserved)
+                limit -= 1
         if any(s['exploration_priority'] <= 2 for _, s in ranked):
-            ranked = [(c, s) for c, s in ranked if s['exploration_priority'] <= 2]
+            ranked = [(c, s) for c, s in ranked
+                      if s['exploration_priority'] <= 2 or s.get('unreached_navigation')]
         if first_entry is not None and limit > 0:
             ranked.remove(first_entry)
             chosen.append(first_entry)
     clusters = {candidate.target_cluster_id for candidate, _ in chosen}
+    anchors = {(candidate.target_cluster_id, summary.get('anchor', {}).get('resource_id'))
+               for candidate, summary in chosen if summary.get('anchor', {}).get('resource_id')}
     navigation_count = len(chosen)
     while ranked and len(chosen) < limit:
         preserve_non_navigation = navigation_count >= 2 and any(
@@ -370,16 +416,26 @@ def guidance_shortlist(candidates, summaries, limit=5):
         eligible = (i for i, (c, _) in enumerate(ranked)
                     if not preserve_non_navigation or not is_navigation_function(c.function))
         best = min(eligible, key=lambda i: (
+            ranked[i][1].get('in_stagnant_cluster', False)
+            and not is_navigation_function(ranked[i][0].function),
+            ranked[i][1].get('dismiss_action', False),
             ranked[i][1]['exploration_priority'],
             -ranked[i][1]['coverage_score'],
             ranked[i][1]['navigation_no_transition_origins'] > 0,
+            bool(ranked[i][1].get('anchor', {}).get('resource_id')) and
+            (ranked[i][0].target_cluster_id, ranked[i][1]['anchor']['resource_id']) in anchors,
             ranked[i][0].target_cluster_id in clusters, i))
         candidate, summary = ranked.pop(best)
         chosen.append((candidate, summary))
         clusters.add(candidate.target_cluster_id)
+        if resource := summary.get('anchor', {}).get('resource_id'):
+            anchors.add((candidate.target_cluster_id, resource))
         navigation_count += is_navigation_function(candidate.function)
     if reserved is not None:
         chosen.append(reserved)
+    chosen.sort(key=lambda item: (item[1].get('in_stagnant_cluster', False)
+                                  and not is_navigation_function(item[0].function),
+                                  item[1].get('dismiss_action', False)))
     return tuple(chosen)
 
 

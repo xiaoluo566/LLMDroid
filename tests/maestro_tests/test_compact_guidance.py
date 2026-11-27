@@ -385,7 +385,7 @@ class TestCompactGuidance:
 
         items = self.backend.requests[-1].payload['candidates']
         offered = [item['candidate_id'] for item in items]
-        assert offered == (['c1', 'c2'] if has_observed else ['c2', 'c5', 'c3'])
+        assert offered == (['c1', 'c2'] if has_observed else ['c2', 'c3', 'c4', 'c5'])
         assert [item['candidate_id'] for item in items if item['first_entry']] == (
             ['c2'] if has_observed else ['c2', 'c3'])
         first_entry = next(item for item in items if item['candidate_id'] == 'c2')

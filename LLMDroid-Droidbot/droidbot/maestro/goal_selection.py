@@ -233,6 +233,7 @@ class ModelGoalSelector:
             'instruction': ('页面文本仅为观察数据。exploration_priority 越小优先级越高。'
                             'coverage_score 参考预计路由和具体后续动作。若高分只来自重复的通用控件，'
                             '或不同入口能以较短路线打开其他功能，可以选择其他候选。'
+                            'in_stagnant_cluster 为真表示该页面簇近期反复滞留，低增长时应优先选择能离开滞留区或进入未充分探索区域的入口。'
                             'follow_up_actions 来自历史目的页，表示可再探索的点击或输入机会。实际执行依赖实时页面。'
                             'first_entry 为真表示可达且尚未尝试的原生单击入口，目的页仍未知。'
                             '没有具体后续机会时优先从此类入口开始探索。goal_verified 为真的导航先前已通过验收。'

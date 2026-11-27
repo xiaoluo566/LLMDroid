@@ -16,10 +16,10 @@ from .creation_workflow import (assess_creation, begin_creation, creation_entity
 from .goal_agent import GoalObservation, ModelGoalOracle
 from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_single_step,
                              candidate_is_already_satisfied, deduplicate_candidates,
-                             navigation_action_key, step_binding)
-from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, guidance_shortlist,
+                             is_navigation_function, navigation_action_key, step_binding)
+from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, dismiss_action, guidance_shortlist,
                                live_navigation_controls, live_navigation_matches,
-                               read_guidance_evidence, verification_key)
+                               read_guidance_evidence, stagnant_clusters, verification_key)
 from .guidance_follow_up import (MAX_FOLLOW_UP_STEPS, GuidanceFollowUp, live_click_identity,
                                  live_follow_up_actions, previously_attempted)
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
@@ -184,12 +184,13 @@ class AndroidRuntime:
                 self.write('Planner', 'selection_observation_unavailable', error_type=type(error).__name__)
         candidates, deferred = self._available_candidates(candidates, page)
         summaries, route_rejections = (), ()
+        stagnant = stagnant_clusters(utg) if compact and not ambiguous_ids else frozenset()
         if compact and not ambiguous_ids:
             if current_state_id is None and page is not None:
                 current_state_id = current.get_id()
             evidence = read_guidance_evidence(utg, candidates, pool.sources)
             candidates, summaries, route_rejections = self._rank_guidance(
-                candidates, page, current_state_id, costs(), source_ranks, evidence, current)
+                candidates, page, current_state_id, costs(), source_ranks, evidence, current, stagnant)
         candidates, duplicates = deduplicate_candidates(candidates)
         deduplicated_count = len(candidates)
         if page is not None:
@@ -210,6 +211,7 @@ class AndroidRuntime:
         self.canary_fired = self.canary
         trigger = 'guidance_retry' if retry else 'canary_trigger' if self.canary else 'low_growth'
         self.write('Policy', trigger, retry_reason=retry_reason,
+                   stagnant_clusters=sorted(stagnant),
                    candidate_count=len(candidates), grounded_candidate_count=grounded_count,
                    guidance_candidate_count=len(pool.functions),
                    deduplicated_candidate_count=deduplicated_count,
@@ -258,7 +260,10 @@ class AndroidRuntime:
         self._activate_goal(selected)
         return selected.selection.candidate
 
-    def _rank_guidance(self, candidates, page, current_id, costs, source_ranks, evidence, current=None):
+    def _rank_guidance(self, candidates, page, current_id, costs, source_ranks, evidence, current=None,
+                       stagnant=None):
+        if stagnant is None:
+            stagnant = stagnant_clusters(self.utg)
         summaries, ranked, rejected = {}, [], []
         try:
             controls = live_navigation_controls(current, page)
@@ -304,6 +309,12 @@ class AndroidRuntime:
                 'recent_route_failure': recent_route_failure,
                 'coverage_score': score,
                 'first_entry': first_entry,
+                'in_stagnant_cluster': candidate.target_cluster_id in stagnant,
+                'unreached_navigation': bool(navigation_key and not deprioritized
+                                             and value.anchor_history == 'attempted'
+                                             and value.navigation_success_origins == 0
+                                             and value.untried_destination_actions is None),
+                'dismiss_action': dismiss_action(candidate.function, anchor.resource_id),
                 'follow_up_actions': [{'kind': action.kind.value, 'resource_id': action.resource_id,
                                        'label': action.label} for action in follow_up],
                 'anchor': {'id': anchor.widget_id, 'type': anchor.widget_type,
@@ -332,7 +343,7 @@ class AndroidRuntime:
         self._follow_up_options = ()
         selected_summary = next(summary for candidate, summary in summaries
                                 if candidate.candidate_id == choice.candidate.candidate_id)
-        if navigation_action_key(choice.candidate) and selected_summary['coverage_score'] > 0:
+        if is_navigation_function(choice.candidate.function) and selected_summary['coverage_score'] > 0:
             selected_evidence = evidence[choice.candidate.candidate_id]
             self._follow_up_options = tuple(item for item in selected_evidence.follow_up_actions
                                             if item.kind == ActionKind.CLICK
@@ -744,15 +755,18 @@ class AndroidRuntime:
         elif verdict.status == 'FAIL':
             self.state = self.state.finish(GoalStatus.FAIL)
         parent, options = self.state, self._follow_up_options
-        navigation = self.candidate is not None and navigation_action_key(self.candidate) is not None
+        navigation = (self._guidance_budget is not None and self.candidate is not None
+                      and is_navigation_function(self.candidate.function))
         anchor = self.goal_contract.resource_id if self.goal_contract else None
+        anchor_widget = self.candidate.target_widget_id if self.candidate else None
         self.finish(verdict.status, verdict.reason)
         if verdict.status == 'PASS' and navigation:
             self._start_follow_up(parent, device_state, page, evidence, options,
-                                  exclude_resource_ids=(anchor,) if anchor else ())
+                                  exclude_resource_ids=(anchor,) if anchor else (),
+                                  exclude_widget_ids=(anchor_widget,) if anchor_widget else ())
 
     def _start_follow_up(self, parent, device_state, page, evidence, options, *,
-                         parent_goal_id=None, step=1, exclude_resource_ids=()):
+                         parent_goal_id=None, step=1, exclude_resource_ids=(), exclude_widget_ids=()):
         parent_goal_id = parent_goal_id or parent.goal_id
         reason = 'follow_up_no_live_untried_click'
         if parent.budget.events_left <= 0:
@@ -761,9 +775,10 @@ class AndroidRuntime:
             reason = 'follow_up_destination_unchanged'
         else:
             live_options = live_follow_up_actions(device_state, page, self.utg, self._attempted_follow_ups,
-                                                  exclude_resource_ids=exclude_resource_ids)
+                                                  exclude_resource_ids=exclude_resource_ids,
+                                                  exclude_widget_ids=exclude_widget_ids)
             for option in (*options, *live_options):
-                if option.resource_id in exclude_resource_ids:
+                if option.resource_id in exclude_resource_ids or option.widget_id in exclude_widget_ids:
                     continue
                 identity = live_click_identity(device_state, page, option)
                 if (identity is None or identity in self._attempted_follow_ups

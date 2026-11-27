@@ -62,13 +62,15 @@ def previously_attempted(utg, identity):
                for before, event, _ in getattr(utg, 'transitions', ()))
 
 
-def live_follow_up_actions(state, page, utg, attempted_follow_ups, *, exclude_resource_ids=()):
+def live_follow_up_actions(state, page, utg, attempted_follow_ups, *, exclude_resource_ids=(),
+                           exclude_widget_ids=()):
     if state is None or page.state_id != state.state_str:
         return ()
     _, actions = _destination_actions(state, set())
     eligible = []
     for resource_id, action in sorted(actions.items()):
-        if resource_id in exclude_resource_ids or action.kind != ActionKind.CLICK:
+        if (resource_id in exclude_resource_ids or action.widget_id in exclude_widget_ids
+                or action.kind != ActionKind.CLICK):
             continue
         identity = live_click_identity(state, page, action)
         if identity is not None and identity not in attempted_follow_ups and not previously_attempted(utg, identity):

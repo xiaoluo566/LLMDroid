@@ -28,7 +28,7 @@ def native_page(fingerprint, family, *views, index):
     page = fixture.page(*views, fingerprint=fingerprint, index=index)
     page.structure_str = family
     for view in views:
-        view['view_str'] = view['resource_id']
+        view['view_str'] = view['resource_id'] or view.get('text', '')
         view['widget'] = object()
     events = tuple(Touch(view) for view in views)
     page.get_possible_input = lambda: events
@@ -76,12 +76,13 @@ class TestGuidanceFollowUp:
         assert self.runtime.select(utg, current_state=self.origin).candidate_id == 'c1'
         summary = self.backend.requests[0].payload['candidates'][0]
         if first_entry:
-            assert summary['first_entry'] and summary['follow_up_actions'] == []
+            assert summary['first_entry'] == bool(self.origin.views[0]['resource_id'])
+            assert summary['follow_up_actions'] == []
         else:
             assert any(item['resource_id'] == self.history.views[1]['resource_id']
                        for item in summary['follow_up_actions'])
         event = self.runtime.prepare(self.origin)
-        assert event.view['resource_id'] == 'app:id/schedule'
+        assert event.view['resource_id'] == self.origin.views[0]['resource_id']
         assert self.runtime.preflight(event, self.origin)
         return event
 
@@ -96,6 +97,64 @@ class TestGuidanceFollowUp:
 
     def records(self, name):
         return [row for row in self.case.trace() if row['event'] == name]
+
+    def test_no_resource_navigation_preserves_historical_follow_up_and_dispatches(self, monkeypatch):
+        tab = fixture.view('unused', 'Overview')
+        tab['resource_id'] = None
+        self.origin = native_page('home', 'home', tab, index=1)
+        self.candidate = self.case.candidate(self.origin, 'c1', "switch to 'Overview' tab")
+        self.backend.responses['oracle'] = {'kind': 'ui_change', 'widget_id': self.candidate.target_widget_id}
+        parent = self.select(monkeypatch)
+        assert self.runtime.candidate.navigation_identity is None
+        assert 'app:id/filter' in [option.resource_id for option in self.runtime._follow_up_options]
+        selected = fixture.view('unused', 'Overview', selected=True)
+        selected['resource_id'] = None
+        destination = native_page('actual', 'schedule', selected, fixture.view('filter', 'Filter'), index=2)
+        self.report(parent, self.origin, destination, 'parent')
+        assert self.records('goal_finished')[0]['status'] == 'PASS'
+        child = self.runtime.prepare(destination)
+        assert child is not None and child.view['resource_id'] == 'app:id/filter'
+        assert self.records('follow_up_planned')[0]['follow_up_step'] == 1
+        assert self.runtime.preflight(child, destination)
+        expanded = native_page('expanded', 'schedule', selected, fixture.view('filter', 'Filter'),
+                               fixture.view('create', 'Create'), index=2)
+        self.report(child, destination, expanded, 'child')
+        second = self.runtime.prepare(expanded)
+        assert second is not None and second.view['resource_id'] == 'app:id/create'
+        assert [row['follow_up_step'] for row in self.records('follow_up_planned')] == [1, 2]
+
+    def test_no_resource_first_entry_finds_live_business_control(self, monkeypatch):
+        tab = fixture.view('unused', 'Overview')
+        tab['resource_id'] = None
+        self.origin = native_page('home', 'home', tab, index=1)
+        self.candidate = self.case.candidate(self.origin, 'c1', "switch to 'Overview' tab")
+        self.backend.responses['oracle'] = {'kind': 'ui_change', 'widget_id': self.candidate.target_widget_id}
+        parent = self.select(monkeypatch, first_entry=True)
+        selected = fixture.view('unused', 'Overview', selected=True)
+        selected['resource_id'] = None
+        destination = native_page('actual', 'schedule', selected, fixture.view('create', 'Create'), index=2)
+        self.report(parent, self.origin, destination, 'parent')
+        child = self.runtime.prepare(destination)
+        assert child is not None and child.view['resource_id'] == 'app:id/create'
+
+    def test_non_compact_navigation_does_not_start_follow_up(self, monkeypatch):
+        parent = self.select(monkeypatch)
+        self.runtime._guidance_budget = None
+        destination = self.destination('actual', fixture.view('filter', 'Filter'))
+        self.report(parent, self.origin, destination, 'parent')
+        assert self.records('goal_finished')[0]['status'] == 'PASS'
+        assert not self.records('follow_up_planned')
+        assert self.runtime.prepare(destination) is None
+
+    def test_live_follow_up_excludes_widget_identity_even_if_resource_is_present(self):
+        from maestro.android_bridge import snapshot_from_device
+        from maestro.guidance_follow_up import live_follow_up_actions
+
+        destination = self.destination('actual', fixture.view('filter', 'Filter'))
+        snapshot = snapshot_from_device(self.runtime.run_id, 0, destination)
+        option = next(widget for widget in snapshot.widgets if widget.resource_id == 'app:id/filter')
+        assert not live_follow_up_actions(destination, snapshot, self.case.utg, frozenset(),
+                                          exclude_widget_ids=(option.widget_id,))
 
     def test_first_entry_discovers_real_untried_control_after_parent_pass(self, monkeypatch):
         parent = self.select(monkeypatch, first_entry=True)

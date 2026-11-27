@@ -36,6 +36,101 @@ def candidate():
                          (target,), target.widget_id)
 
 
+def test_stagnant_clusters_uses_recent_valid_target_app_sources_only():
+    from maestro.guidance_evidence import stagnant_clusters
+
+    def source(cluster, package='app'):
+        return SimpleNamespace(foreground_activity=f'{package}/.Main',
+                               get_cluster=lambda: SimpleNamespace(get_id=lambda: cluster))
+    home, outside, foreign = source(3), source(4), source(5, 'other')
+    utg = SimpleNamespace(app=SimpleNamespace(get_package_name=lambda: 'app'),
+                          transitions=[(outside, None, None)] * 50 + [(home, None, None)] * 12
+                          + [(outside, None, None)] * 4 + [(foreign, None, None)] * 30)
+    assert stagnant_clusters(utg, window=46) == frozenset({'3'})
+    assert stagnant_clusters(utg, window=40, min_transitions=11) == frozenset()
+    assert stagnant_clusters(SimpleNamespace(app=utg.app, transitions=utg.transitions[-41:]),
+                             window=41, dominance=0.8) == frozenset()
+
+
+def test_stagnation_skips_states_without_readable_cluster_or_activity():
+    from maestro.guidance_evidence import stagnant_clusters
+
+    valid = SimpleNamespace(foreground_activity='app/.Main',
+                            get_cluster=lambda: SimpleNamespace(get_id=lambda: 7))
+    invalid = (SimpleNamespace(), SimpleNamespace(foreground_activity='app/.Main', get_cluster=lambda: None))
+    utg = SimpleNamespace(app=SimpleNamespace(package_name='app'),
+                          transitions=[(s, None, None) for s in invalid] + [(valid, None, None)] * 12)
+    assert stagnant_clusters(utg) == frozenset({'7'})
+
+
+@pytest.mark.parametrize('function,resource,expected', [
+    ('cancel operation', 'app:id/anything', True), ('关闭', None, True),
+    ('Open records', 'app:id/button_default_negative', True),
+    ('any action', 'app:id/negative_button', True), ('filter closed items', 'app:id/search', False),
+    ('open dismiss settings', 'app:id/settings', False), ('ignorelist open', None, False),
+])
+def test_dismiss_action_requires_standalone_prefix_or_negative_resource(function, resource, expected):
+    from maestro.guidance_evidence import dismiss_action
+    assert dismiss_action(function, resource) is expected
+
+
+def test_shortlist_prioritizes_escape_and_different_anchors_but_keeps_fallbacks():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    local = replace(base, candidate_id='local', function='edit item', target_cluster_id='1')
+    same_anchor = replace(local, candidate_id='same', function='open row')
+    escape = replace(base, candidate_id='escape', function='navigate to other', target_cluster_id='1')
+    close = replace(base, candidate_id='close', function='cancel', target_cluster_id='2')
+    def summary(resource, stagnant=False, dismiss=False):
+        return {'first_entry': False, 'coverage_score': 0, 'exploration_priority': 1,
+                'navigation_no_transition_origins': 0, 'in_stagnant_cluster': stagnant,
+                'dismiss_action': dismiss, 'unreached_navigation': False,
+                'anchor': {'resource_id': resource}}
+    data = {'local': summary('app:id/list', True), 'same': summary('app:id/list', True),
+            'escape': summary('app:id/exit', True), 'close': summary('app:id/negative', False, True)}
+    selected = guidance_shortlist((local, same_anchor, close, escape), data, limit=3)
+    assert selected[0][0] == escape
+    assert [c.candidate_id for c, _ in selected] == ['escape', 'close', 'local']
+    assert len(guidance_shortlist((close,), data)) == 1
+    diverse = replace(local, candidate_id='diverse', function='edit other')
+    data['diverse'] = summary('app:id/other')
+    data['local']['in_stagnant_cluster'] = False
+    data['same']['in_stagnant_cluster'] = False
+    assert [c.candidate_id for c, _ in guidance_shortlist((local, same_anchor, diverse), data, limit=2)] == ['local', 'diverse']
+
+
+def test_shortlist_preserves_one_best_unreached_navigation_but_not_exhausted_one():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    local = replace(base, candidate_id='local', function='edit item')
+    nav = replace(base, candidate_id='nav', navigation_identity=('app/.Main','app:id/nav', ('view',)))
+    slower = replace(nav, candidate_id='slow', target_cluster_id='2')
+    exhausted = replace(nav, candidate_id='exhausted', target_cluster_id='3')
+    def summary(priority, route, unreached):
+        return {'first_entry': False, 'coverage_score': 0, 'exploration_priority': priority,
+                'navigation_no_transition_origins': 0, 'route_actions': route, 'source_rank': route,
+                'unreached_navigation': unreached, 'anchor': {'resource_id': 'app:id/nav'}}
+    data={'local': summary(1, 1, False), 'nav': summary(3, 2, True),
+          'slow': summary(3, 3, True), 'exhausted': summary(4, 1, False)}
+    assert [c.candidate_id for c, _ in guidance_shortlist((local, exhausted, slower, nav), data, limit=2)] == ['local', 'nav']
+    assert [c.candidate_id for c, _ in guidance_shortlist((local, nav), data, limit=1)] == ['local']
+
+
+def test_reserved_escape_ranks_before_observed_stagnant_local():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    local = replace(candidate(), candidate_id='local', function='edit item', target_cluster_id='1')
+    escape = replace(candidate(), candidate_id='escape', function='navigate to region', target_cluster_id='2',
+                     navigation_identity=('app/.Main', 'app:id/region', ('view',)))
+    base = {'first_entry': False, 'exploration_priority': 1, 'navigation_no_transition_origins': 0,
+            'goal_verified': False, 'recent_route_failure': False, 'route_actions': 1, 'source_rank': 1}
+    data = {'local': {**base, 'coverage_score': 1, 'in_stagnant_cluster': True},
+            'escape': {**base, 'coverage_score': 0, 'in_stagnant_cluster': False}}
+    assert [c.candidate_id for c, _ in guidance_shortlist((local, escape), data, limit=2)] == ['escape', 'local']
+
+
 def test_trusted_navigation_alias_identity_requires_a_unique_real_source_control():
     from maestro.guidance_evidence import attach_navigation_identities, verification_key
 
