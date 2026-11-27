@@ -260,6 +260,14 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 
 本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 526 项通过（0 失败）；MAESTRO Python 模块语句覆盖率为 93.65%（3169/3384）。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
 
+## 外部 Activity 跳转的已观测收尾
+
+- 动作发送后，仅当 `event_log.dispatched` 为真、`event_log.to_state` 非空且具备有效 `foreground_activity`、不属于被测应用包名（如系统文件选择器、权限弹窗、分享面板、外部浏览器等）、且 `verified_event_ref` 核实原生 `EventLog` 已落盘且起止状态匹配时，将 `execution_record` 记为 `OBSERVED`（附真实 `evidence_ref`），不触发 `uncertain_write`。当前目标或后续探索步以 `UNKNOWN`（`Foreground activity moved outside the tested app`）正常收尾，继续交回原探索策略切回被测应用。
+- 若 `to_state` 缺失、缺少有效 `foreground_activity`，或原生 `EventLog` 缺失/起止状态不匹配，仍维持 `EXECUTION_UNKNOWN` 并置 `uncertain_write=True` 触发停轮保护。
+- 验收先以 TDD 失败用例覆盖：主目标或后续探索步跳转到外部 Activity（带匹配 `EventLog`）不触发 `uncertain_write` 且记录 `OBSERVED` 与已尝试历史；无匹配 `EventLog` 或缺少 `foreground_activity` 仍置 `uncertain_write=True`。
+
+本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 529 项通过（0 失败）；MAESTRO Python 模块语句覆盖率为 93.66%（3174/3389）。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

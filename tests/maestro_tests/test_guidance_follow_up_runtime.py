@@ -313,3 +313,23 @@ class TestGuidanceFollowUp:
         assert completed['status'] == 'UNKNOWN'
         assert self.runtime.uncertain_write is callback_missing
         assert self.runtime.prepare(destination) is None
+
+    def test_follow_up_external_activity_keeps_parent_pass_and_does_not_trip_uncertain_write(self, monkeypatch):
+        parent = self.select(monkeypatch)
+        destination = self.destination('actual', fixture.view('filter', 'Filter'))
+        external = SimpleNamespace(
+            foreground_activity='com.android.documentsui/.picker.PickActivity',
+            state_str='picker', views=[],
+        )
+        self.report(parent, self.origin, destination, 'parent')
+        child = self.runtime.prepare(destination)
+        assert child is not None and self.runtime.preflight(child, destination)
+        self.report(child, destination, external, 'child_ext')
+        assert self.records('goal_finished')[0]['status'] == 'PASS'
+        completed, = self.records('follow_up_finished')
+        assert completed['status'] == 'UNKNOWN'
+        assert completed['reason'] == 'Foreground activity moved outside the tested app'
+        assert completed['evidence_ref'] == 'events/event_child_ext.json'
+        assert self.runtime.uncertain_write is False
+        assert self.records('execution_record')[-1]['record']['execution_status'] == 'OBSERVED'
+        assert self.runtime.prepare(destination) is None

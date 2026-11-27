@@ -179,6 +179,72 @@ class AndroidRuntimeTest(unittest.TestCase):
             self.assertEqual([r.role for r in backend.requests], ['goal_selection', 'data', 'oracle', 'goal_oracle'])
             self.assertEqual(backend.requests[-1].payload['variables'], {'entry': after.views[0]['text']})
 
+    def test_verified_external_activity_transition_ends_unknown_without_uncertain_write(self):
+        with TemporaryDirectory() as folder:
+            output = Path(folder)
+            before = self.page('a', '')
+            original_widget = object()
+            before.views[0].update(
+                {'widget': original_widget, 'editable': False, 'clickable': True,
+                 'class': 'android.widget.Button', 'text': 'Backup'}
+            )
+            after = SimpleNamespace(foreground_activity='com.android.documentsui/.picker.PickActivity',
+                                    state_str='ext', views=[])
+            widget = snapshot_from_device('preview', 0, before).widgets[0].widget_id
+            backend = FakeDecisionBackend({
+                'goal_selection': {'candidate_id': 'c1-f1', 'subgoals': [f'click:{widget}']},
+                'data': {'action': {'kind': 'CLICK', 'widget_id': widget}},
+                'oracle': {'kind': 'ui_change', 'widget_id': widget},
+            })
+            runtime = AndroidRuntime(SimpleNamespace(output_dir=folder, package_name='example.app'), backend)
+            cluster = SimpleNamespace(get_id=lambda: 1,
+                                      has_untested_function=lambda: True,
+                                      update_tested_function=Mock(),
+                                      get_target_state=lambda _: before,
+                                      get_function_target_widget=lambda _: original_widget,
+                                      write_overview_top5_tojson=lambda out, **_:
+                                      out.update({'State1': {'FunctionList': ['create backup']}}))
+            self.assertIsNotNone(runtime.select(SimpleNamespace(clusters=(cluster,))))
+            touch = lambda *, view: SimpleNamespace(get_views=lambda: [view])
+            with patch('maestro.android_bridge._event_classes', return_value=(touch, None)):
+                event = runtime.prepare(before)
+                self.assertIsNotNone(event)
+            (output / 'events').mkdir()
+            (output / 'events/event_ext.json').write_text(
+                '{"start_state":"a","stop_state":"ext"}', encoding='utf-8')
+            runtime.on_event_result(event, SimpleNamespace(
+                to_state=after, from_state=before, dispatched=True, tag='ext'))
+            self.assertFalse(runtime.uncertain_write)
+            trace = [json.loads(line) for line in (output / 'maestro-trace.jsonl').read_text(
+                encoding='utf-8').splitlines()]
+            exec_row = next(row for row in trace if row['event'] == 'execution_record')
+            self.assertEqual(exec_row['record']['execution_status'], 'OBSERVED')
+            self.assertEqual(exec_row['evidence_ref'], 'events/event_ext.json')
+            finished = next(row for row in reversed(trace) if row['event'] == 'goal_finished')
+            self.assertEqual(finished['status'], 'UNKNOWN')
+            self.assertEqual(finished['reason'], 'Foreground activity moved outside the tested app')
+
+    def test_unverified_external_activity_without_event_log_still_sets_uncertain_write(self):
+        with TemporaryDirectory() as folder:
+            output = Path(folder)
+            before = self.page('a', '')
+            after = SimpleNamespace(foreground_activity='com.android.documentsui/.picker.PickActivity',
+                                    state_str='ext', views=[])
+            action = ActionProposal('a', ActionKind.CLICK, 'name', 0)
+            runtime = AndroidRuntime(SimpleNamespace(output_dir=folder, package_name='example.app'),
+                                     FakeDecisionBackend())
+            runtime.state = create_goal_state(runtime.run_id, GoalSpec('g', 'Backup', ('click:name',)), 0)
+            runtime.state = runtime.state.with_pending_action(action)
+            event = object()
+            runtime.pending = (event, action, None)
+            runtime.on_event_result(event, SimpleNamespace(
+                to_state=after, from_state=before, dispatched=True, tag='missing'))
+            self.assertTrue(runtime.uncertain_write)
+            trace = [json.loads(line) for line in (output / 'maestro-trace.jsonl').read_text(
+                encoding='utf-8').splitlines()]
+            exec_row = next(row for row in trace if row['event'] == 'execution_record')
+            self.assertEqual(exec_row['record']['execution_status'], 'EXECUTION_UNKNOWN')
+
     @staticmethod
     def page(fingerprint, value):
         return SimpleNamespace(

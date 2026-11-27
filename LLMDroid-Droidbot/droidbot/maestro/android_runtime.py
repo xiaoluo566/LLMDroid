@@ -649,12 +649,21 @@ class AndroidRuntime:
         self.version += 1
         page = (snapshot_from_device(self.run_id, self.version, device_state)
                 if event_log.dispatched and self._belongs(device_state) else None)
+        external_activity = getattr(device_state, 'foreground_activity', None)
+        external_observed = bool(
+            event_log.dispatched and device_state is not None
+            and not self._belongs(device_state)
+            and isinstance(external_activity, str) and external_activity.strip()
+        )
+        evidence = (verified_event_ref(self.output, event_log)
+                    if (page is not None or external_observed) else None)
+        observed_version = (page.state_version if page is not None
+                            else self.version if (external_observed and evidence) else None)
         record = observed_record(action.action_id, action.source_state_version, event_log,
-                                 page.state_version if page else None)
+                                 observed_version)
         if record.execution_status == 'EXECUTION_UNKNOWN':
             self.uncertain_write = True
         self.state = self.state.apply_execution(record)
-        evidence = verified_event_ref(self.output, event_log) if page else None
         self.write('InputManager', 'execution_record', record=asdict(record), evidence_ref=evidence)
         if self._active_follow_up is not None:
             if not record.dispatched:
@@ -671,7 +680,11 @@ class AndroidRuntime:
                 self.finish('BLOCKED', self._dispatch_block, mark_attempted=False)
             return
         if not page or not evidence:
-            self.finish('UNKNOWN', record.execution_status if not page else 'EventLog is missing')
+            if external_observed and evidence:
+                self.finish('UNKNOWN', 'Foreground activity moved outside the tested app',
+                            evidence_ref=evidence)
+            else:
+                self.finish('UNKNOWN', record.execution_status if not page else 'EventLog is missing')
             return
         native_event_ref = evidence
         evidence = self._save_observation(action, page, native_event_ref, device_state)
