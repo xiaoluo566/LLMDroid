@@ -249,6 +249,17 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 
 本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 522 项通过；MAESTRO Python 模块语句覆盖率为 93.63%。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
 
+## 重试防同簇失效、滞留优先跨模块入口与消极后续过滤
+
+范围仍严格限于 MAESTRO 多 Agent 指导层，不触碰原自主探索、状态分簇、摘要、覆盖采集和事件发送底座，不引入任何应用名称、资源或文案特判。
+
+- 同一次低增长窗口中，若候选因 `goal_anchor_missing` 阻塞并触发重试，记录其原状态 ID 与所属页面簇 ID；仅在该次重试排序中，对同一状态或簇内“非当前实时页且非导航”的历史局部候选标记 `anchor_missing_cluster=True`，在短名单和比较席位中降权排后，无替代时仍保留兜底。实时已确认在场的控件与导航入口不降权，下一次非重试低增长自动清零该记录。
+- 检测到 `stagnant_clusters` 非空且既无正 `coverage_score` 候选也无 `first_entry` 时，将最短路由代价（同代价优先当前页可执行）的 `unreached_navigation` 保留候选抬升至短名单首位而非末尾；`ModelGoalSelector.choose_guidance` 的指令同步阐明 `unreached_navigation`、`anchor_missing_cluster` 与 `dismiss_action` 的语义权重，非滞留触发维持既有排序。
+- 目标页候选后续动作取证（`_follow_up`）复用通用 `dismiss_action` 规则过滤关闭、取消、忽略、否定类控件（如 `Cancel`/`Dismiss`/`取消`/`关闭` 及 negative 资源控件），防止消极按钮虚增 `follow_up_actions` 计数与 `coverage_score` 或误入实时后续点击。
+- 验收先由 TDD 失败用例覆盖上述过滤、滞留排序、比较席位、同簇重试降权与次轮清零及指令字段；实现后由完整回归、MAESTRO 语句覆盖率和新一轮一小时实机诊断验证。
+
+本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 526 项通过（0 失败）；MAESTRO Python 模块语句覆盖率为 93.65%（3169/3384）。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

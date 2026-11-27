@@ -116,6 +116,8 @@ class AndroidRuntime:
         self._guidance_retry_used = False
         self._guidance_retry_reason = None
         self._guidance_excluded = frozenset()
+        self._guidance_missing_anchor_clusters = frozenset()
+        self._guidance_missing_anchor_states = frozenset()
         self._follow_up_options = ()
         self._active_follow_up = None
         self._attempted_follow_ups = frozenset()
@@ -165,6 +167,8 @@ class AndroidRuntime:
             self._guidance_budget = Budget() if compact else None
             self._guidance_retry_used = False
             self._guidance_excluded = frozenset()
+            self._guidance_missing_anchor_clusters = frozenset()
+            self._guidance_missing_anchor_states = frozenset()
             self._recent_failed_guidance_routes = self._failed_guidance_routes
             self._failed_guidance_routes = frozenset()
         self._guidance_retry_reason = None
@@ -206,7 +210,7 @@ class AndroidRuntime:
                                            for c in candidates)
             first_entry_candidate_count = sum(summaries[c.candidate_id]['first_entry']
                                               for c in candidates)
-            summaries = guidance_shortlist(candidates, summaries)
+            summaries = guidance_shortlist(candidates, summaries, stagnant=bool(stagnant))
             candidates = tuple(c for c, _ in summaries)
         self.canary_fired = self.canary
         trigger = 'guidance_retry' if retry else 'canary_trigger' if self.canary else 'low_growth'
@@ -314,6 +318,11 @@ class AndroidRuntime:
                                              and value.anchor_history == 'attempted'
                                              and value.navigation_success_origins == 0
                                              and value.untried_destination_actions is None),
+                'anchor_missing_cluster': bool(
+                    not present and not is_navigation_function(candidate.function)
+                    and (candidate.state_id in self._guidance_missing_anchor_states
+                         or candidate.target_cluster_id in self._guidance_missing_anchor_clusters)
+                ),
                 'dismiss_action': dismiss_action(candidate.function, anchor.resource_id),
                 'follow_up_actions': [{'kind': action.kind.value, 'resource_id': action.resource_id,
                                        'label': action.label} for action in follow_up],
@@ -431,6 +440,9 @@ class AndroidRuntime:
                 self._guidance_budget = self.state.budget if self.state else self._guidance_budget
                 key = navigation_action_key(self.candidate) or origin
                 self._guidance_excluded |= {key}
+                if reason == 'goal_anchor_missing':
+                    self._guidance_missing_anchor_states |= {self.candidate.state_id}
+                    self._guidance_missing_anchor_clusters |= {self.candidate.target_cluster_id}
                 if reason == 'utg_paths_exhausted':
                     self._failed_guidance_routes |= {key}
                 self._guidance_retry_reason = reason

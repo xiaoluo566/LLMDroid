@@ -554,3 +554,74 @@ def test_concrete_follow_up_examples_are_bounded_and_stable():
     assert first.untried_destination_actions == second.untried_destination_actions == 12
     assert len(first.follow_up_actions) == 3
     assert first.follow_up_actions == second.follow_up_actions
+
+
+def test_follow_up_excludes_dismiss_and_negative_controls():
+    current = event('tag_page')
+    source = state('home', 'main', [current])
+    cancel = event('buttonDefaultNegative')
+    cancel.view.update(text='取消', resource_id='app:id/buttonDefaultNegative')
+    close_btn = event('close_panel')
+    close_btn.view.update(text='Close', resource_id='app:id/close_panel')
+    create = event('create_note')
+    create.view.update(text='Create note')
+    destination = state('tag dialog', 'dialog', [cancel, close_btn, create])
+    utg = observed_history(source, [(source, current, destination)])
+
+    evidence = read_guidance_evidence(utg, (candidate(),), (GuidanceSource('c1', source, object()),))['c1']
+
+    assert [action.resource_id for action in evidence.follow_up_actions] == ['app:id/create_note']
+    assert [(a.kind, a.label) for a in evidence.follow_up_actions] == [(ActionKind.CLICK, 'Create note')]
+
+
+def test_shortlist_promotes_best_unreached_navigation_first_only_when_stagnant():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    local = replace(base, candidate_id='local', function='edit item', target_cluster_id='1')
+    nav_route = replace(base, candidate_id='nav_route', function='navigate to Archive',
+                        target_cluster_id='2', navigation_identity=('app/.Main', 'app:id/archive', ('view',)))
+    nav_live = replace(base, candidate_id='nav_live', function='navigate to Misc',
+                       target_cluster_id='3', navigation_identity=('app/.Main', 'app:id/misc', ('view',)))
+    def summary(priority, route, current_page=False, unreached=False, stagnant_flag=False):
+        return {'first_entry': False, 'coverage_score': 0, 'exploration_priority': priority,
+                'navigation_no_transition_origins': 0, 'route_actions': route, 'source_rank': route,
+                'current_page': current_page, 'in_stagnant_cluster': stagnant_flag,
+                'unreached_navigation': unreached, 'anchor': {'resource_id': 'app:id/nav'}}
+    data = {
+        'local': summary(1, 1, stagnant_flag=False),
+        'nav_route': summary(3, 1, current_page=False, unreached=True),
+        'nav_live': summary(3, 1, current_page=True, unreached=True),
+    }
+
+    assert [c.candidate_id for c, _ in guidance_shortlist((local, nav_route, nav_live), data, limit=2)] == [
+        'local', 'nav_live']
+    assert [c.candidate_id for c, _ in guidance_shortlist(
+        (local, nav_route, nav_live), data, limit=2, stagnant=True)] == ['nav_live', 'local']
+
+
+def test_shortlist_and_comparison_deprioritize_anchor_missing_cluster_with_fallback():
+    from maestro.guidance_evidence import _comparison_candidate, guidance_shortlist
+
+    base = candidate()
+    missing_local = replace(base, candidate_id='missing', function='confirm tutorial', target_cluster_id='1')
+    other_local = replace(base, candidate_id='other', function='edit item', target_cluster_id='2')
+    missing_nav = replace(base, candidate_id='missing_nav', function='navigate to Control',
+                          target_cluster_id='1', navigation_identity=('app/.Main', 'app:id/control', ('view',)))
+    def summary(anchor_missing=False, resource='app:id/btn', route=1):
+        return {'first_entry': False, 'coverage_score': 0, 'exploration_priority': 1,
+                'navigation_no_transition_origins': 0, 'goal_verified': False, 'recent_route_failure': False,
+                'in_stagnant_cluster': False, 'dismiss_action': False, 'unreached_navigation': False,
+                'anchor_missing_cluster': anchor_missing, 'route_actions': route, 'source_rank': route,
+                'anchor': {'resource_id': resource}}
+    data = {
+        'missing': summary(anchor_missing=True, resource='app:id/tut', route=1),
+        'other': summary(anchor_missing=False, resource='app:id/edit', route=3),
+        'missing_nav': summary(anchor_missing=False, resource='app:id/control', route=2),
+    }
+
+    ordered = [c.candidate_id for c, _ in guidance_shortlist((missing_local, other_local, missing_nav), data, limit=3)]
+    assert ordered[-1] == 'missing'
+    assert [c.candidate_id for c, _ in guidance_shortlist((missing_local,), data, limit=2)] == ['missing']
+    comp = _comparison_candidate([(missing_local, data['missing']), (other_local, data['other'])], ())
+    assert comp is not None and comp[0].candidate_id == 'other'

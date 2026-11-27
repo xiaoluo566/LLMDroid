@@ -257,6 +257,9 @@ def _follow_up(state, widget, view, kind, views_by_id):
     normalized_label = _control_name(label)
     if normalized_label in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(normalized_label):
         return None
+    if (dismiss_action(label, resource) or dismiss_action(name, resource)
+            or dismiss_action(widget.text, resource)):
+        return None
     if normalized_label in _GENERIC_NAMES or not any(char.isalpha() for char in normalized_label):
         label = ''
     if not label and (name in _GENERIC_NAMES or name.rsplit(' ', 1)[-1] in _CONTAINER_SUFFIXES
@@ -382,7 +385,7 @@ def read_guidance_evidence(utg, candidates, sources):
             for candidate in candidates if candidate.candidate_id in by_id}
 
 
-def guidance_shortlist(candidates, summaries, limit=5):
+def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
     first_entry = next((item for item in ranked if item[1]['first_entry']), None)
     observed = [(c, s) for c, s in ranked if s['coverage_score'] > 0]
@@ -397,7 +400,12 @@ def guidance_shortlist(candidates, summaries, limit=5):
         if first_entry is None and limit > 1:
             unreached = [item for item in ranked if item[1].get('unreached_navigation')]
             if unreached:
-                reserved = min(unreached, key=lambda item: (item[1]['route_actions'], item[1]['source_rank']))
+                reserved = min(unreached, key=lambda item: (
+                    item[1].get('anchor_missing_cluster', False),
+                    not item[1].get('current_page', False),
+                    item[1]['route_actions'],
+                    item[1]['source_rank'],
+                ))
                 ranked.remove(reserved)
                 limit -= 1
         if any(s['exploration_priority'] <= 2 for _, s in ranked):
@@ -416,6 +424,7 @@ def guidance_shortlist(candidates, summaries, limit=5):
         eligible = (i for i, (c, _) in enumerate(ranked)
                     if not preserve_non_navigation or not is_navigation_function(c.function))
         best = min(eligible, key=lambda i: (
+            ranked[i][1].get('anchor_missing_cluster', False),
             ranked[i][1].get('in_stagnant_cluster', False)
             and not is_navigation_function(ranked[i][0].function),
             ranked[i][1].get('dismiss_action', False),
@@ -432,10 +441,16 @@ def guidance_shortlist(candidates, summaries, limit=5):
             anchors.add((candidate.target_cluster_id, resource))
         navigation_count += is_navigation_function(candidate.function)
     if reserved is not None:
-        chosen.append(reserved)
-    chosen.sort(key=lambda item: (item[1].get('in_stagnant_cluster', False)
-                                  and not is_navigation_function(item[0].function),
-                                  item[1].get('dismiss_action', False)))
+        if not observed and stagnant and reserved[1].get('unreached_navigation'):
+            chosen.insert(0, reserved)
+        else:
+            chosen.append(reserved)
+    chosen.sort(key=lambda item: (
+        item[1].get('anchor_missing_cluster', False),
+        item[1].get('in_stagnant_cluster', False) and not is_navigation_function(item[0].function),
+        item[1].get('dismiss_action', False),
+        not (stagnant and not observed and item[1].get('unreached_navigation', False)),
+    ))
     return tuple(chosen)
 
 
@@ -449,7 +464,8 @@ def _comparison_candidate(ranked, observed):
         native = navigation_action_key(candidate) is not None
         priority = summary['exploration_priority']
         if native or priority <= 2:
-            rank = (not summary['first_entry'], not native, priority,
+            rank = (bool(summary.get('anchor_missing_cluster')),
+                    not summary['first_entry'], not native, priority,
                     summary['route_actions'], summary['source_rank'])
             alternatives.append((rank, (candidate, summary)))
     return min(alternatives, key=lambda entry: entry[0])[1] if alternatives else None

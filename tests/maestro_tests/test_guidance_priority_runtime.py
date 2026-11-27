@@ -35,3 +35,61 @@ def test_runtime_marks_stagnation_unreached_and_dismiss_in_summary_and_trace():
         assert low_growth['stagnant_clusters'] == [local.target_cluster_id]
     finally:
         case.doCleanups()
+
+
+def test_runtime_retry_marks_anchor_missing_cluster_promotes_unreached_nav_and_resets():
+    case = fixture.AndroidArrivalRuntimeTests()
+    case.setUp()
+    try:
+        tut_a = fixture.page(fixture.view('tut_ok', '确认'), index=1, fingerprint='s1')
+        tut_b = fixture.page(fixture.view('tut_box', '提示容器'), index=2, fingerprint='s2')
+        other_page = fixture.page(fixture.view('misc_btn', 'Misc'), index=3, fingerprint='s3')
+        nav_page = fixture.page(fixture.view('nav_btn', 'Control'), index=4, fingerprint='s4')
+
+        c1 = case.candidate(tut_a, 'c1', 'confirm tutorial', cluster='1')
+        c2 = case.candidate(tut_b, 'c2', 'tap tutorial container', cluster='1')
+        c3 = replace(case.candidate(other_page, 'c3', 'navigate to Misc', cluster='3'),
+                     navigation_identity=('app/.Main', 'app:id/misc_btn', ('native',)))
+        c4 = replace(case.candidate(nav_page, 'c4', 'navigate to Control', cluster='1'),
+                     navigation_identity=('app/.Main', 'app:id/nav_btn', ('native',)))
+
+        all_candidates = (c1, c2, c3, c4)
+        pool = CandidatePool(tuple(GuidanceFunction(c.candidate_id, c.target_cluster_id, c.function)
+                                   for c in all_candidates), all_candidates, ())
+        case.utg.maestro_route_costs = lambda: {1: 1, 2: 1, 4: 2}
+        evidence = {
+            'c1': GuidanceEvidence('untried'),
+            'c2': GuidanceEvidence('untried'),
+            'c3': GuidanceEvidence('attempted', navigation_success_origins=0),
+            'c4': GuidanceEvidence('attempted', navigation_success_origins=0),
+        }
+        with patch('maestro.android_runtime.read_candidate_pool', return_value=pool), \
+             patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch('maestro.android_runtime.stagnant_clusters', return_value=frozenset({'9'})):
+            case.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+            assert case.runtime.select(case.utg, current_state=other_page) == c1
+            case.runtime.block_navigation('goal_anchor_missing')
+            assert case.runtime.claim_guidance_retry() is True
+
+            case.backend.responses['goal_selection'] = {'candidate_id': 'c3'}
+            assert case.runtime.select(case.utg, current_state=other_page, retry=True) == c3
+
+            retry_req = case.backend.requests[-1].payload
+            retry_ids = [item['candidate_id'] for item in retry_req['candidates']]
+            retry_map = {item['candidate_id']: item for item in retry_req['candidates']}
+            assert retry_ids[0] == 'c3'
+            assert retry_ids[-1] == 'c2'
+            assert retry_map['c2']['anchor_missing_cluster'] is True
+            assert retry_map['c3']['anchor_missing_cluster'] is False
+            assert retry_map['c4']['anchor_missing_cluster'] is False
+            for token in ('unreached_navigation', 'anchor_missing_cluster', 'dismiss_action'):
+                assert token in retry_req['instruction']
+
+            case.runtime.finish('UNKNOWN', 'end retry cycle', mark_attempted=False)
+            case.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+            case.runtime.select(case.utg, current_state=other_page)
+            fresh_map = {item['candidate_id']: item
+                         for item in case.backend.requests[-1].payload['candidates']}
+            assert fresh_map['c2']['anchor_missing_cluster'] is False
+    finally:
+        case.doCleanups()
