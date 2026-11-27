@@ -323,6 +323,14 @@ class AndroidRuntime:
                     and (candidate.state_id in self._guidance_missing_anchor_states
                          or candidate.target_cluster_id in self._guidance_missing_anchor_clusters)
                 ),
+                'anchor_missing_state': bool(
+                    not present and not is_navigation_function(candidate.function)
+                    and candidate.state_id in self._guidance_missing_anchor_states
+                ),
+                'scroll_only': bool(
+                    anchor.allowed_actions
+                    and all(kind.value.startswith('SWIPE_') for kind in anchor.allowed_actions)
+                ),
                 'dismiss_action': dismiss_action(candidate.function, anchor.resource_id),
                 'follow_up_actions': [{'kind': action.kind.value, 'resource_id': action.resource_id,
                                        'label': action.label} for action in follow_up],
@@ -336,6 +344,11 @@ class AndroidRuntime:
     def _choose_guidance(self, summaries, evidence):
         choice = self.selector.choose_guidance(self.run_id, summaries, self._guidance_budget,
                                                f'{self.run_id}:{uuid4().hex}')
+        if choice.candidate is None and choice.timed_out and choice.budget.model_calls_left > 0:
+            self.write('Planner', 'guidance_choice_timeout_retry', reason=choice.error,
+                       request_id=choice.request_id)
+            choice = self.selector.choose_guidance(self.run_id, summaries, choice.budget,
+                                                   f'{self.run_id}:{uuid4().hex}')
         if choice.candidate is None:
             retryable = choice.budget != self._guidance_budget
             self._guidance_budget = choice.budget

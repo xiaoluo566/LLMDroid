@@ -385,6 +385,22 @@ def read_guidance_evidence(utg, candidates, sources):
             for candidate in candidates if candidate.candidate_id in by_id}
 
 
+def _shortlist_tier(candidate, summary, *, unreached_first=False):
+    same_cluster_missing = summary.get('anchor_missing_cluster', False)
+    keep_clickable_in_cluster = (
+        summary.get('exploration_priority', 5) <= 1 and not summary.get('scroll_only', False)
+    )
+    return (
+        summary.get('anchor_missing_state', False),
+        summary.get('in_stagnant_cluster', False) and not is_navigation_function(candidate.function),
+        summary.get('dismiss_action', False),
+        not unreached_first,
+        same_cluster_missing and not keep_clickable_in_cluster,
+        summary.get('scroll_only', False),
+        same_cluster_missing,
+    )
+
+
 def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
     first_entry = next((item for item in ranked if item[1]['first_entry']), None)
@@ -401,6 +417,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
             unreached = [item for item in ranked if item[1].get('unreached_navigation')]
             if unreached:
                 reserved = min(unreached, key=lambda item: (
+                    item[1].get('anchor_missing_state', False),
                     item[1].get('anchor_missing_cluster', False),
                     not item[1].get('current_page', False),
                     item[1]['route_actions'],
@@ -424,10 +441,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
         eligible = (i for i, (c, _) in enumerate(ranked)
                     if not preserve_non_navigation or not is_navigation_function(c.function))
         best = min(eligible, key=lambda i: (
-            ranked[i][1].get('anchor_missing_cluster', False),
-            ranked[i][1].get('in_stagnant_cluster', False)
-            and not is_navigation_function(ranked[i][0].function),
-            ranked[i][1].get('dismiss_action', False),
+            *_shortlist_tier(ranked[i][0], ranked[i][1]),
             ranked[i][1]['exploration_priority'],
             -ranked[i][1]['coverage_score'],
             ranked[i][1]['navigation_no_transition_origins'] > 0,
@@ -445,11 +459,9 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
             chosen.insert(0, reserved)
         else:
             chosen.append(reserved)
-    chosen.sort(key=lambda item: (
-        item[1].get('anchor_missing_cluster', False),
-        item[1].get('in_stagnant_cluster', False) and not is_navigation_function(item[0].function),
-        item[1].get('dismiss_action', False),
-        not (stagnant and not observed and item[1].get('unreached_navigation', False)),
+    chosen.sort(key=lambda item: _shortlist_tier(
+        item[0], item[1],
+        unreached_first=bool(stagnant and not observed and item[1].get('unreached_navigation', False)),
     ))
     return tuple(chosen)
 
@@ -466,7 +478,8 @@ def _comparison_candidate(ranked, observed):
         native = navigation_action_key(candidate) is not None
         priority = summary['exploration_priority']
         if native or priority <= 2:
-            rank = (bool(summary.get('anchor_missing_cluster')),
+            rank = (bool(summary.get('anchor_missing_state')),
+                    bool(summary.get('anchor_missing_cluster')),
                     not summary['first_entry'], not native, priority,
                     summary['route_actions'], summary['source_rank'])
             alternatives.append((rank, (candidate, summary)))

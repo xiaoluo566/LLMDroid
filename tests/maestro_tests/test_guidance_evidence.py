@@ -650,3 +650,37 @@ def test_comparison_candidate_excludes_same_navigation_with_different_view_str()
         [(observed_nav, summary(0.4, 2))],
     )
     assert picked is not None and picked[0].candidate_id == 'control'
+
+
+def test_shortlist_separates_anchor_missing_state_cluster_and_scroll_only():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    other_click = replace(base, candidate_id='other_click', function='open stats', target_cluster_id='2')
+    same_cluster_click = replace(base, candidate_id='same_cluster_click', function='open timer', target_cluster_id='1')
+    other_scroll = replace(base, candidate_id='other_scroll', function='swipe through statistics pages',
+                           target_cluster_id='3')
+    same_state_local = replace(base, candidate_id='same_state_local', function='tap tutorial container',
+                               target_cluster_id='1')
+
+    def summary(priority, resource, *, missing_state=False, missing_cluster=False, scroll_only=False):
+        return {
+            'first_entry': False, 'coverage_score': 0, 'exploration_priority': priority,
+            'navigation_no_transition_origins': 0, 'goal_verified': False, 'recent_route_failure': False,
+            'in_stagnant_cluster': False, 'dismiss_action': False, 'unreached_navigation': False,
+            'anchor_missing_state': missing_state, 'anchor_missing_cluster': missing_cluster,
+            'scroll_only': scroll_only, 'route_actions': 2, 'source_rank': 1,
+            'anchor': {'resource_id': resource},
+        }
+
+    data = {
+        'same_state_local': summary(1, 'app:id/tut', missing_state=True, missing_cluster=True),
+        'other_scroll': summary(2, 'app:id/pager', scroll_only=True),
+        'same_cluster_click': summary(1, 'app:id/timer', missing_state=False, missing_cluster=True),
+        'other_click': summary(2, 'app:id/stats'),
+    }
+    pool = (same_state_local, other_scroll, same_cluster_click, other_click)
+    assert [c.candidate_id for c, _ in guidance_shortlist(pool, data, limit=4)] == [
+        'other_click', 'same_cluster_click', 'other_scroll', 'same_state_local']
+    assert [c.candidate_id for c, _ in guidance_shortlist(pool, data, limit=3)] == [
+        'other_click', 'same_cluster_click', 'other_scroll']

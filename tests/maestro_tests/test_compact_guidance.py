@@ -523,3 +523,61 @@ class TestCompactGuidance:
         assert revisit_summary['goal_verified'] is True
         assert revisit_summary['first_entry'] is False
         assert revisit_summary['exploration_priority'] == 5
+
+    def test_choose_guidance_retries_once_on_timeout_even_during_guidance_retry(self):
+        from maestro.decision_backend import ModelResponse
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        first, live = self.candidate(1, 'missing', 'confirm tutorial')
+        backup, _ = self.candidate(2, 'timer', 'open timer')
+        self.utg.maestro_route_costs = lambda: {1: 1, 2: 2}
+        evidence = {'c1': GuidanceEvidence('untried'), 'c2': GuidanceEvidence('untried')}
+
+        class APITimeoutError(Exception):
+            pass
+
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((first, backup), live) == first
+        self.runtime.block_navigation('goal_anchor_missing')
+        assert self.runtime.claim_guidance_retry() is True
+
+        calls = []
+
+        def flaky_complete(request):
+            calls.append(request)
+            if len(calls) == 1:
+                raise APITimeoutError('Request timed out')
+            return ModelResponse(request_id=request.request_id, data={'candidate_id': 'c2'})
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch.object(self.backend, 'complete', side_effect=flaky_complete):
+            picked = self.select((first, backup), live, retry=True)
+        assert picked == backup
+        assert len(calls) == 2
+        assert self.runtime._guidance_budget.model_calls_left == 9
+        assert any(row['event'] == 'guidance_choice_timeout_retry' for row in self.case.trace())
+
+        non_timeout_calls = []
+
+        def broken_complete(request):
+            non_timeout_calls.append(request)
+            raise RuntimeError('invalid schema')
+
+        self.runtime.finish('UNKNOWN', 'reset', mark_attempted=False)
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch.object(self.backend, 'complete', side_effect=broken_complete):
+            assert self.select((first, backup), live) is None
+        assert len(non_timeout_calls) == 1
+
+        double_timeout_calls = []
+
+        def always_timeout(request):
+            double_timeout_calls.append(request)
+            raise APITimeoutError('still timed out')
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch.object(self.backend, 'complete', side_effect=always_timeout):
+            assert self.select((first, backup), live) is None
+        assert len(double_timeout_calls) == 2
+        assert [row['event'] for row in self.case.trace() if row['event'] == 'guidance_choice_rejected']

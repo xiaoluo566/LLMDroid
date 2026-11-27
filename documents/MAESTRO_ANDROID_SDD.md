@@ -277,6 +277,15 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 
 本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 532 项通过（0 失败）；MAESTRO Python 模块语句覆盖率为 93.66%（3178/3393）。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
 
+## 选目标超时单次重试与同状态锚点缺失分级排序
+
+- `ModelGoalSelector.choose_guidance` 在异常属于超时（`TimeoutError` 或异常类名含 `timeout`，如 `APITimeoutError`）时标记 `GuidanceChoice.timed_out=True`。当 `AndroidRuntime._choose_guidance` 遇到 `candidate is None` 且 `timed_out=True` 且剩余模型预算大于 0 时，记录 `guidance_choice_timeout_retry` 并立即补发至多一次选目标请求（扣除单次模型预算，非超时错误或连续两次超时不无限循环重试）。
+- `_rank_guidance` 摘要补充 `anchor_missing_state`（同一次重试窗口中与已阻塞候选同 `state_id` 的非实时非导航历史动作）与 `scroll_only`（控件支持动作非空且仅含 `SWIPE_*`）。
+- 短名单排序严格区分三层：同消失状态动作（`anchor_missing_state=True`）严格垫底；同簇不同 `state_id` 的未尝试点击或输入动作（`priority <= 1` 且 `not scroll_only`）仍排在其他簇非纯滑动功能之后，但优先于纯滑动滚动动作（`scroll_only=True`），避免常驻开窗或创建按钮被同簇弹窗连坐挤出短名单。
+- 验收先以 TDD 失败用例覆盖超时单次重试及非超时/双超时边界、短名单四层排序与运行时状态/纯滑动字段生成。
+
+本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 535 项通过（0 失败）；MAESTRO Python 模块语句覆盖率为 93.68%（3188/3403）。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

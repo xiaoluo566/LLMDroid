@@ -57,6 +57,7 @@ class GuidanceChoice:
     request_id: str
     candidate: Optional[GoalCandidate] = None
     error: Optional[str] = None
+    timed_out: bool = False
 
     @property
     def goal_id(self):
@@ -68,6 +69,10 @@ class GuidanceChoice:
                 'cluster': candidate.target_cluster_id, 'function': candidate.function,
                 'observation_ref': candidate.observation_ref, 'request_id': self.request_id,
                 'target_widget_id': candidate.target_widget_id}
+
+
+def _is_timeout_error(error):
+    return isinstance(error, TimeoutError) or 'timeout' in type(error).__name__.casefold()
 
 
 def is_navigation_function(function):
@@ -245,6 +250,7 @@ class ModelGoalSelector:
                             'in_stagnant_cluster 为真表示该页面簇近期反复滞留，低增长时应优先选择能离开滞留区或进入未充分探索区域的入口。'
                             'unreached_navigation 为真表示尚未观察到成功跳转的可达原生导航入口，无具体后续机会或滞留时优先于局部弹窗尝试。'
                             'anchor_missing_cluster 为真表示该簇在本次重试中已发生锚点缺失，非必要不重复选择同簇历史局部动作。'
+                            'anchor_missing_state 为真表示该动作与刚因锚点缺失阻塞的候选同源，scroll_only 为真表示仅支持滑动；重试时优先正常点击或输入。'
                             'dismiss_action 为真表示取消或关闭类动作，通常不带来新覆盖，仅作兜底。'
                             'follow_up_actions 来自历史目的页，表示可再探索的点击或输入机会。实际执行依赖实时页面。'
                             'first_entry 为真表示可达且尚未尝试的原生单击入口，目的页仍未知。'
@@ -265,8 +271,9 @@ class ModelGoalSelector:
             if response.request_id != request_id or candidate is None:
                 raise ValueError('候选不属于本次请求')
             return GuidanceChoice(charged, request_id, candidate)
-        except Exception:
-            return GuidanceChoice(charged, request_id, error='简要目标选择失败')
+        except Exception as error:
+            return GuidanceChoice(charged, request_id, error='简要目标选择失败',
+                                  timed_out=_is_timeout_error(error))
 
     def select(self, run_id, candidates, budget, request_id, *, role='goal_selection'):
         candidates = tuple(candidates)

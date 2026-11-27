@@ -93,3 +93,60 @@ def test_runtime_retry_marks_anchor_missing_cluster_promotes_unreached_nav_and_r
             assert fresh_map['c2']['anchor_missing_cluster'] is False
     finally:
         case.doCleanups()
+
+
+def test_runtime_marks_anchor_missing_state_and_scroll_only_on_retry():
+    from maestro.goal_selection import GoalCandidate
+    from maestro.schemas import ActionKind, WidgetSnapshot
+
+    case = fixture.AndroidArrivalRuntimeTests()
+    case.setUp()
+    try:
+        tut_a = fixture.page(fixture.view('tut_ok', '确认'), index=1, fingerprint='s1')
+        tut_same_state = fixture.page(fixture.view('tut_box', '提示容器'), index=1, fingerprint='s1b')
+        timer_other_state = fixture.page(fixture.view('fab_timer', 'Timer'), index=2, fingerprint='s2')
+        other_page = fixture.page(fixture.view('misc_btn', 'Misc'), index=9, fingerprint='s9')
+
+        c1 = case.candidate(tut_a, 'c1', 'confirm tutorial', cluster='1')
+        c1_other = case.candidate(tut_same_state, 'c1_other', 'tap tutorial container', cluster='1')
+        c2 = case.candidate(timer_other_state, 'c2', 'open timer', cluster='1')
+        scroller_widget = WidgetSnapshot(
+            'wscroll', 'scroller', '', 'app:id/pager', scroll_axis='horizontal',
+            supported_actions=(ActionKind.SWIPE_LEFT, ActionKind.SWIPE_RIGHT),
+        )
+        c3 = GoalCandidate(case.runtime.run_id, 'c3', '3', 'swipe through statistics pages',
+                           'states/state_3.json', '20', (scroller_widget,), 'wscroll')
+
+        all_candidates = (c1, c1_other, c2, c3)
+        pool = CandidatePool(tuple(GuidanceFunction(c.candidate_id, c.target_cluster_id, c.function)
+                                   for c in all_candidates), all_candidates, ())
+        case.utg.maestro_route_costs = lambda: {1: 2, 2: 4, 3: 3}
+        evidence = {
+            'c1': GuidanceEvidence('untried'),
+            'c1_other': GuidanceEvidence('untried'),
+            'c2': GuidanceEvidence('untried'),
+            'c3': GuidanceEvidence('unknown'),
+        }
+        with patch('maestro.android_runtime.read_candidate_pool', return_value=pool), \
+             patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch('maestro.android_runtime.stagnant_clusters', return_value=frozenset()):
+            case.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+            assert case.runtime.select(case.utg, current_state=other_page) == c1
+            case.runtime.block_navigation('goal_anchor_missing')
+            assert case.runtime.claim_guidance_retry() is True
+
+            case.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+            assert case.runtime.select(case.utg, current_state=other_page, retry=True) == c2
+
+            offered = case.backend.requests[-1].payload['candidates']
+            ids = [item['candidate_id'] for item in offered]
+            by_id = {item['candidate_id']: item for item in offered}
+            assert ids.index('c2') < ids.index('c3')
+            assert ids[-1] == 'c1_other'
+            assert by_id['c1_other']['anchor_missing_state'] is True
+            assert by_id['c2']['anchor_missing_state'] is False
+            assert by_id['c2']['anchor_missing_cluster'] is True
+            assert by_id['c2']['scroll_only'] is False
+            assert by_id['c3']['scroll_only'] is True
+    finally:
+        case.doCleanups()
