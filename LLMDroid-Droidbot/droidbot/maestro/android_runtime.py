@@ -20,7 +20,8 @@ from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_sing
 from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, guidance_shortlist,
                                live_navigation_controls, live_navigation_matches,
                                read_guidance_evidence, verification_key)
-from .guidance_follow_up import GuidanceFollowUp, live_click_identity, previously_attempted
+from .guidance_follow_up import (MAX_FOLLOW_UP_STEPS, GuidanceFollowUp, live_click_identity,
+                                 live_follow_up_actions, previously_attempted)
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
                           evaluate_goal, apply_goal_assessment)
 from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
@@ -150,6 +151,7 @@ class AndroidRuntime:
                            budget=asdict(self._guidance_pending.budget))
         if self._active_follow_up is not None:
             context['parent_goal_id'] = self._active_follow_up.parent_goal_id
+            context['follow_up_step'] = self._active_follow_up.step
         self._stream.write(role, event, **context, **details)
 
     def select(self, utg, clusters=None, current_state=None, *, current_state_id=None, retry=False):
@@ -659,7 +661,15 @@ class AndroidRuntime:
             self.state = merge_assessment(self.state, assessment)
             reason = ('The follow-up produced an observed UI change' if assessment.status == 'PASS'
                       else 'The follow-up did not establish a UI change')
+            completed, active = self.state, self._active_follow_up
+            prior_page = self.before
             self.finish(assessment.status, reason, evidence_ref=evidence)
+            if (assessment.status == 'PASS' and active.step < MAX_FOLLOW_UP_STEPS
+                    and page.state_id != prior_page.state_id and completed.budget.events_left > 0):
+                previous_resources = {widget.resource_id for widget in prior_page.widgets if widget.resource_id}
+                self._start_follow_up(completed, device_state, page, evidence, (),
+                                      parent_goal_id=active.parent_goal_id, step=active.step + 1,
+                                      exclude_resource_ids=previous_resources)
             return
         if assessment.status == 'UNKNOWN':
             assessment = self._observe_again(action, rule, page, event_log.device, evidence)
@@ -734,33 +744,43 @@ class AndroidRuntime:
         elif verdict.status == 'FAIL':
             self.state = self.state.finish(GoalStatus.FAIL)
         parent, options = self.state, self._follow_up_options
+        navigation = self.candidate is not None and navigation_action_key(self.candidate) is not None
+        anchor = self.goal_contract.resource_id if self.goal_contract else None
         self.finish(verdict.status, verdict.reason)
-        if verdict.status == 'PASS' and options:
-            self._start_follow_up(parent, device_state, page, evidence, options)
+        if verdict.status == 'PASS' and navigation:
+            self._start_follow_up(parent, device_state, page, evidence, options,
+                                  exclude_resource_ids=(anchor,) if anchor else ())
 
-    def _start_follow_up(self, parent, device_state, page, evidence, options):
+    def _start_follow_up(self, parent, device_state, page, evidence, options, *,
+                         parent_goal_id=None, step=1, exclude_resource_ids=()):
+        parent_goal_id = parent_goal_id or parent.goal_id
         reason = 'follow_up_no_live_untried_click'
         if parent.budget.events_left <= 0:
             reason = 'follow_up_event_budget_exhausted'
         elif page.state_id == self.before.state_id:
             reason = 'follow_up_destination_unchanged'
         else:
-            for option in options:
+            live_options = live_follow_up_actions(device_state, page, self.utg, self._attempted_follow_ups,
+                                                  exclude_resource_ids=exclude_resource_ids)
+            for option in (*options, *live_options):
+                if option.resource_id in exclude_resource_ids:
+                    continue
                 identity = live_click_identity(device_state, page, option)
                 if (identity is None or identity in self._attempted_follow_ups
                         or previously_attempted(self.utg, identity)):
                     continue
-                self._active_follow_up = GuidanceFollowUp(parent.goal_id, page.state_id, option, identity)
-                step = f'click:{option.widget_id}'
-                self.state = GoalState(self.run_id, f'{parent.goal_id}:follow-up', page.state_version,
-                                       subgoals=(step,), budget=parent.budget,
+                self._active_follow_up = GuidanceFollowUp(parent_goal_id, page.state_id, option, identity, step)
+                subgoal = f'click:{option.widget_id}'
+                suffix = ':follow-up' if step == 1 else f':follow-up-{step}'
+                self.state = GoalState(self.run_id, f'{parent_goal_id}{suffix}', page.state_version,
+                                       subgoals=(subgoal,), budget=parent.budget,
                                        goal_description=f'Explore {option.label}')
                 self.passed = []
                 self.write('Planner', 'follow_up_planned', target=asdict(option),
                            state_id=page.state_id, evidence_ref=evidence)
                 return
-        self.write('Planner', 'follow_up_skipped', parent_goal_id=parent.goal_id,
-                   reason=reason, state_id=page.state_id, evidence_ref=evidence)
+        self.write('Planner', 'follow_up_skipped', parent_goal_id=parent_goal_id,
+                   follow_up_step=step, reason=reason, state_id=page.state_id, evidence_ref=evidence)
 
     def _follow_up_is_live(self, device_state, snapshot):
         follow_up = self._active_follow_up

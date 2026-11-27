@@ -396,6 +396,9 @@ function renderAgents(row, marker) {
       const item = document.createElement('li');
       const heading = tag('', 'agent-event-heading');
       heading.append(tag(nameOf(record.event)));
+      if (record.follow_up_step === 1 || record.follow_up_step === 2) {
+        heading.append(tag(`后续探索第 ${record.follow_up_step} 步`, 'muted agent-scope'));
+      }
       if (record.status) {
         const status = tag(verdictLabels.get(record.status) || record.status, 'agent-verdict');
         status.dataset.status = record.status;

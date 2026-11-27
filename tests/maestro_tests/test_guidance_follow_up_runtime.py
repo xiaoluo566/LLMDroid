@@ -56,25 +56,30 @@ class TestGuidanceFollowUp:
         return native_page(fingerprint, 'schedule',
                            fixture.view('schedule', 'Schedule', selected=True), *widgets, index=2)
 
-    def select(self, patcher):
+    def select(self, patcher, *, first_entry=False):
         source = GuidanceSource('c1', self.origin, self.origin.views[0]['widget'])
         pool = CandidatePool((GuidanceFunction('c1', '1', self.candidate.function),),
                              (self.candidate,), (source,))
         utg = self.case.utg
         utg.maestro_route_costs = lambda: {1: 0}
         navigation = self.origin.get_possible_input()[0]
-        utg.transitions = [(self.origin, navigation, self.history)]
+        utg.transitions = [] if first_entry else [(self.origin, navigation, self.history)]
         utg.is_event_explored = lambda *_: False
         utg.G = nx.DiGraph()
         for native in (self.origin, self.history):
             utg.G.add_node(native.state_str, state=native)
-        utg.G.add_edge(self.origin.state_str, self.history.state_str,
-                       events={navigation.get_event_str(self.origin): {'event': navigation}})
+        if not first_entry:
+            utg.G.add_edge(self.origin.state_str, self.history.state_str,
+                           events={navigation.get_event_str(self.origin): {'event': navigation}})
         patcher.setattr('maestro.android_runtime.read_candidate_pool', lambda *_: pool)
         patcher.setattr('maestro.android_bridge._event_classes', lambda: (Touch, None))
         assert self.runtime.select(utg, current_state=self.origin).candidate_id == 'c1'
-        assert any(item['resource_id'] == 'app:id/filter'
-                   for item in self.backend.requests[0].payload['candidates'][0]['follow_up_actions'])
+        summary = self.backend.requests[0].payload['candidates'][0]
+        if first_entry:
+            assert summary['first_entry'] and summary['follow_up_actions'] == []
+        else:
+            assert any(item['resource_id'] == self.history.views[1]['resource_id']
+                       for item in summary['follow_up_actions'])
         event = self.runtime.prepare(self.origin)
         assert event.view['resource_id'] == 'app:id/schedule'
         assert self.runtime.preflight(event, self.origin)
@@ -91,6 +96,97 @@ class TestGuidanceFollowUp:
 
     def records(self, name):
         return [row for row in self.case.trace() if row['event'] == name]
+
+    def test_first_entry_discovers_real_untried_control_after_parent_pass(self, monkeypatch):
+        parent = self.select(monkeypatch, first_entry=True)
+        destination = self.destination('actual', fixture.view('add_note', 'Add note'))
+        self.report(parent, self.origin, destination, 'parent')
+        assert self.records('goal_finished')[0]['status'] == 'PASS'
+        child = self.runtime.prepare(destination)
+        assert child is not None and child.view['resource_id'] == 'app:id/add_note'
+        assert self.records('follow_up_planned')[0]['follow_up_step'] == 1
+
+    def test_unavailable_historical_option_falls_back_to_other_live_business_control(self, monkeypatch):
+        parent = self.select(monkeypatch)
+        destination = self.destination('actual', fixture.view('create_note', 'Create note'))
+        self.report(parent, self.origin, destination, 'parent')
+        child = self.runtime.prepare(destination)
+        assert child is not None and child.view['resource_id'] == 'app:id/create_note'
+
+    def test_two_steps_only_explore_new_controls_and_preserve_parent(self, monkeypatch):
+        self.history = self.destination('historical', fixture.view('fab_expand_menu_button', 'Expand menu'))
+        parent = self.select(monkeypatch)
+        destination = self.destination('actual', fixture.view('fab_expand_menu_button', 'Expand menu'))
+        self.report(parent, self.origin, destination, 'parent')
+        first = self.runtime.prepare(destination)
+        assert first is not None and self.runtime.preflight(first, destination)
+        menu = self.destination('menu', fixture.view('fab_expand_menu_button', 'Expand menu'),
+                                fixture.view('fab_menu_scrim', 'Dismiss'),
+                                fixture.view('fab_note', 'Note'), fixture.view('save', 'Save'))
+        self.report(first, destination, menu, 'first')
+        second = self.runtime.prepare(menu)
+        assert second is not None and second.view['resource_id'] == 'app:id/fab_note'
+        assert self.runtime.preflight(second, menu)
+        opened = self.destination('opened', fixture.view('fab_note', 'Note'),
+                                  fixture.view('next_action', 'Next action'))
+        self.report(second, menu, opened, 'second')
+        assert self.runtime.prepare(opened) is None
+        plans = self.records('follow_up_planned')
+        finishes = self.records('follow_up_finished')
+        assert [row['follow_up_step'] for row in plans] == [1, 2]
+        assert [row['follow_up_step'] for row in finishes] == [1, 2]
+        assert [row['status'] for row in finishes] == ['PASS', 'PASS']
+        parent_id = self.records('goal_finished')[0]['goal_id']
+        assert all(row['parent_goal_id'] == parent_id for row in plans + finishes)
+        assert plans[1]['goal_id'] == f'{parent_id}:follow-up-2'
+        assert [row['evidence_ref'] for row in self.records('execution_record')] == [
+            'events/event_parent.json', 'events/event_first.json', 'events/event_second.json']
+
+    def test_historical_option_takes_priority_over_new_live_control(self, monkeypatch):
+        parent = self.select(monkeypatch)
+        destination = self.destination('actual', fixture.view('add_note', 'Add note'),
+                                       fixture.view('filter', 'Filter'))
+        self.report(parent, self.origin, destination, 'parent')
+        event = self.runtime.prepare(destination)
+        assert event is not None and event.view['resource_id'] == 'app:id/filter'
+
+    def test_historical_control_is_rechecked_against_current_furniture_ancestor(self, monkeypatch):
+        parent = self.select(monkeypatch)
+        destination = self.destination('actual', fixture.view('filter', 'Filter'),
+                                       fixture.view('add_note', 'Add note'))
+        destination.views[1].update(temp_id=3, parent=2)
+        destination.views += ({'temp_id': 2, 'resource_id': 'app:id/bottom_bar'},)
+        self.report(parent, self.origin, destination, 'parent')
+        event = self.runtime.prepare(destination)
+        assert event is not None and event.view['resource_id'] == 'app:id/add_note'
+
+    def test_no_follow_up_when_parent_used_last_event_budget(self, monkeypatch):
+        from dataclasses import replace
+
+        parent = self.select(monkeypatch)
+        self.runtime.state = replace(self.runtime.state, budget=replace(self.runtime.state.budget, events_left=0))
+        destination = self.destination('actual', fixture.view('filter', 'Filter'))
+        self.report(parent, self.origin, destination, 'parent')
+        assert self.runtime.prepare(destination) is None
+        assert self.records('follow_up_skipped')[0]['reason'] == 'follow_up_event_budget_exhausted'
+
+        # The parent and first follow-up share the original event allowance.
+        assert self.records('goal_finished')[0]['status'] == 'PASS'
+
+    def test_second_step_is_blocked_when_budget_is_exhausted(self, monkeypatch):
+        from dataclasses import replace
+
+        parent = self.select(monkeypatch)
+        self.runtime.state = replace(self.runtime.state, budget=replace(self.runtime.state.budget, events_left=1))
+        destination = self.destination('actual', fixture.view('filter', 'Filter'))
+        self.report(parent, self.origin, destination, 'parent')
+        child = self.runtime.prepare(destination)
+        assert child is not None and self.runtime.preflight(child, destination)
+        result = self.destination('different', fixture.view('new_control', 'New control'))
+        self.report(child, destination, result, 'first')
+        assert self.runtime.prepare(result) is None
+        assert len(self.records('follow_up_planned')) == 1
+        assert self.records('follow_up_finished')[0]['status'] == 'PASS'
 
     def test_verified_navigation_dispatches_one_new_click_on_the_live_destination(self, monkeypatch):
         event = self.select(monkeypatch)

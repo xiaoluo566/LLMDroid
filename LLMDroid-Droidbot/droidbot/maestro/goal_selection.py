@@ -91,7 +91,30 @@ def navigation_action_key(candidate):
         '', destination, flags=re.I)
     destination = re.sub(r'\s+(?:(?:bottom\s+(?:(?:navigation|nav)\s+)?)?tab|page)\s*$',
                          '', destination, flags=re.I)
+    resource = candidate.navigation_identity[1] if len(candidate.navigation_identity) > 1 else ''
+    resource = resource if isinstance(resource, str) else ''
+    stem = resource.partition(':id/')[2].casefold()
+    stem = re.sub(r'_(?:button|btn|tab|nav|item|icon|view)$', '', stem)
+    stem = ' '.join(stem.replace('_', ' ').split())
+    bilingual = re.fullmatch(r'\s*(.+?)\s*(?:\(([^()]*)\)|（([^（）]*)）)\s*', destination)
+    if bilingual and stem:
+        parts = (bilingual.group(1), bilingual.group(2) or bilingual.group(3))
+        normalized_parts = tuple(' '.join(part.strip(" \t\r\n'\"“”‘’").casefold().split())
+                                 for part in parts)
+        extra_semantics = re.compile(
+            r'\b(?:via|through|then|before|after|save|submit|delete|apply)\b|经由|通过|然后|保存|提交|删除')
+        bilingual_pair = (any(re.fullmatch(r'[a-z]+', part) for part in normalized_parts)
+                          and any(re.fullmatch(r'[\u4e00-\u9fff]+', part) for part in normalized_parts))
+        if bilingual_pair and not any(extra_semantics.search(part) for part in normalized_parts):
+            for value in normalized_parts:
+                if value == stem or (len(stem) >= 3 and stem.isalpha()
+                                     and value.isalpha() and value.startswith(stem)):
+                    destination = stem
+                    break
     destination = ' '.join(destination.strip(" \t\r\n'\"“”‘’").casefold().split())
+    if (len(stem) >= 3 and stem.isalpha() and destination.isalpha()
+            and destination.startswith(stem)):
+        destination = stem
     if not destination:
         return None
     return ('navigation', candidate.run_id, candidate.navigation_identity,

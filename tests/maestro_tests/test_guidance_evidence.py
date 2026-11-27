@@ -109,6 +109,96 @@ def test_attempted_click_without_valid_transition_is_not_verified_or_untried():
     assert evidence['c1'] == GuidanceEvidence('attempted')
 
 
+@pytest.mark.parametrize('flag', ('selected', 'checked'))
+def test_unidentified_selected_tab_without_a_transition_is_historical_noop(flag):
+    click = event('tags')
+    original = object()
+    click.view.update(resource_id=None, widget=original, text='Tags', **{flag: True})
+    source = state('selected tags', 'tabs', [click])
+    utg = observed_history(source, [])
+    bound = replace(candidate(), function="switch to 'Tags' tab")
+
+    evidence = read_guidance_evidence(utg, (bound,), (GuidanceSource('c1', source, original),))['c1']
+
+    assert evidence.historical_navigation_noop is True
+
+
+@pytest.mark.parametrize('variant', ('wrong_widget', 'long_press', 'neither_selected_nor_checked'))
+def test_selected_tab_noop_requires_click_exact_original_and_selected_state(monkeypatch, variant):
+    from maestro import guidance_evidence
+
+    click = event('tags', 'LONG_CLICK' if variant == 'long_press' else 'CLICK')
+    original = object()
+    click.view.update(resource_id=None, widget=object() if variant == 'wrong_widget' else original,
+                      selected=variant != 'neither_selected_nor_checked', checked=False)
+    source = state('selected tags', 'tabs', [click])
+    utg = observed_history(source, [])
+    bound = replace(candidate(), function="switch to 'Tags' tab")
+    monkeypatch.setattr(guidance_evidence, '_anchor_events', lambda *_: (click,))
+
+    evidence = read_guidance_evidence(utg, (bound,), (GuidanceSource('c1', source, original),))['c1']
+
+    assert evidence.historical_navigation_noop is False
+
+
+def test_unidentified_selected_tab_with_an_observed_transition_is_not_a_noop():
+    click = event('tags')
+    original = object()
+    click.view.update(resource_id=None, widget=original, text='Tags', selected=True)
+    source = state('selected tags', 'tabs', [click])
+    destination = state('changed page', 'detail', [event('detail')])
+    utg = observed_history(source, [(source, click, destination)])
+    bound = replace(candidate(), function="switch to 'Tags' tab")
+
+    evidence = read_guidance_evidence(utg, (bound,), (GuidanceSource('c1', source, original),))['c1']
+
+    assert evidence.anchor_history == 'observed_transition'
+    assert evidence.historical_navigation_noop is False
+
+
+@pytest.mark.parametrize('live_on_target', (False, True))
+def test_unidentified_historical_selected_tab_is_filtered_except_on_its_live_unselected_page(
+        monkeypatch, live_on_target):
+    from . import test_android_arrival_runtime as fixture
+    from maestro.android_bridge import CandidatePool, GuidanceFunction
+
+    case = fixture.AndroidArrivalRuntimeTests()
+    case.setUp()
+    try:
+        click = event('tags')
+        original = object()
+        click.view.update(resource_id=None, widget=original, text='Tags', selected=True)
+        source = state('selected tags', 'tabs', [click])
+        source.get_id = lambda: 1
+        bound = case.candidate(source, 'c1', "switch to 'Tags' tab")
+        original_source = GuidanceSource('c1', source, original)
+        pool = CandidatePool((GuidanceFunction('c1', '1', bound.function),), (bound,), (original_source,))
+        case.utg.maestro_route_costs = lambda: {1: 2}
+        case.utg.transitions = []
+        case.utg.G = nx.DiGraph()
+        case.utg.G.add_node(source.state_str, state=source)
+        case.utg.is_event_explored = lambda *_: False
+        live_view = dict(click.view, selected=False)
+        live = fixture.page(live_view, fingerprint='live' if live_on_target else 'elsewhere',
+                            index=1 if live_on_target else 2)
+        case.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+        monkeypatch.setattr('maestro.android_runtime.read_candidate_pool', lambda *_: pool)
+
+        selected = case.runtime.select(case.utg, current_state=live)
+
+        if live_on_target:
+            assert selected is not None and selected.candidate_id == 'c1'
+            assert case.backend.requests[0].payload['candidates'][0]['current_page'] is True
+        else:
+            assert selected is None
+            assert case.backend.requests == []
+            trigger = next(row for row in case.trace() if row['event'] == 'low_growth')
+            assert trigger['route_rejections'] == [
+                {'candidate_id': 'c1', 'reason': 'historical_anchor_already_selected'}]
+    finally:
+        case.doCleanups()
+
+
 def test_text_attempts_are_matched_by_exact_control_even_when_the_value_varies():
     from maestro.android_bridge import GuidanceSource
     from maestro.guidance_evidence import GuidanceEvidence, read_guidance_evidence

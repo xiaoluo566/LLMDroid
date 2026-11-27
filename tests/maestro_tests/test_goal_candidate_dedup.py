@@ -18,6 +18,67 @@ def candidate(candidate_id, function, state='state1', widget=None, *, run='run')
 
 
 class GoalCandidateDedupTests(unittest.TestCase):
+    def test_native_stem_unifies_abbreviations_and_shares_verified_identity(self):
+        from maestro.guidance_evidence import verification_key
+
+        for stem, labels in (('misc', ('Misc', 'Miscellaneous')),
+                             ('stat', ('Stat', 'Stats', 'Statistics'))):
+            with self.subTest(stem=stem):
+                first = replace(candidate('c1', f"navigate to '{labels[0]}'"),
+                                navigation_identity=('app/.Main', f'app:id/{stem}_button', ('native',)))
+                for number, label in enumerate(labels[1:], 2):
+                    alias = replace(first, candidate_id=f'c{number}', function=f"navigate to '{label}'")
+                    self.assertEqual(((first,), ((alias, first),)),
+                                     goal_selection.deduplicate_candidates((first, alias)))
+                    self.assertEqual(verification_key(first), verification_key(alias))
+
+    def test_native_stem_unifies_bilingual_parenthetical_navigation(self):
+        from maestro.guidance_evidence import verification_key
+
+        first = replace(candidate('c1', "navigate to 'Log'"),
+                        navigation_identity=('app/.Main', 'app:id/log_button', ('native',)))
+        for number, label in enumerate(("'Log' (记录)", "'记录' (Log)", 'Log（记录）',
+                                         '记录（Log）'), 2):
+            with self.subTest(label=label):
+                alias = replace(first, candidate_id=f'c{number}', function=f'navigate to {label}')
+                self.assertEqual(((first,), ((alias, first),)),
+                                 goal_selection.deduplicate_candidates((first, alias)))
+                self.assertEqual(verification_key(first), verification_key(alias))
+
+    def test_stem_normalization_does_not_erase_route_or_business_semantics(self):
+        first = replace(candidate('c1', "navigate to 'Log'"),
+                        navigation_identity=('app/.Main', 'app:id/log_button', ('native',)))
+        for number, label in enumerate(("'Log' via filters", "'Log' then save", "'Log via bottom bar'",
+                                         "'Schedule' (日程)", "'Log' (记录) then save",
+                                         "'Log' (记录) via filters", "'Log' (Schedule) extra",
+                                         "'Log' (via filters)", "'Log' (then save)", "'Log' (Schedule)",
+                                         "'Log'（经由筛选）", "'Log'（然后保存）"), 2):
+            with self.subTest(label=label):
+                other = replace(first, candidate_id=f'c{number}', function=f'navigate to {label}')
+                self.assertEqual(((first, other), ()), goal_selection.deduplicate_candidates((first, other)))
+
+        no_native = replace(first, navigation_identity=None)
+        alias = replace(no_native, candidate_id='c99', function="navigate to 'Log' (记录)")
+        self.assertEqual(((no_native, alias), ()), goal_selection.deduplicate_candidates((no_native, alias)))
+
+    def test_stem_prefix_requires_three_letters_and_one_alpha_word(self):
+        for resource, label in (('lo_button', 'Log'), ('log_2_button', 'Log_2other'),
+                                ('log_button', 'Log entries')):
+            with self.subTest(resource=resource, label=label):
+                first = replace(candidate('c1', f"navigate to '{resource.removesuffix('_button')}'"),
+                                navigation_identity=('app/.Main', f'app:id/{resource}', ('native',)))
+                alias = replace(first, candidate_id='c2', function=f"navigate to '{label}'")
+                self.assertEqual(((first, alias), ()), goal_selection.deduplicate_candidates((first, alias)))
+
+    def test_all_supported_native_suffixes_and_bilingual_full_names(self):
+        for suffix in ('button', 'btn', 'tab', 'nav', 'item', 'icon', 'view'):
+            with self.subTest(suffix=suffix):
+                first = replace(candidate('c1', "navigate to 'Stat'"),
+                                navigation_identity=('app/.Main', f'app:id/stat_{suffix}', ('native',)))
+                alias = replace(first, candidate_id='c2', function="navigate to '统计' (Statistics)")
+                self.assertEqual(((first,), ((alias, first),)),
+                                 goal_selection.deduplicate_candidates((first, alias)))
+
     def test_trusted_navigation_alias_location_suffix_does_not_change_action(self):
         from maestro.guidance_evidence import verification_key
 

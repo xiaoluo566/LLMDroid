@@ -219,7 +219,8 @@ def _agent_output(row):
     return {'seq': seq, 'tag': row.get('timestamp'), 'event': event,
             'summary': _output_summary(row),
             'status': _short(assessment.get('status') or row.get('status')) or None,
-            'goal_id': row.get('goal_id')}
+            'goal_id': row.get('goal_id'), 'parent_goal_id': row.get('parent_goal_id'),
+            'follow_up_step': row.get('follow_up_step')}
 
 
 def _action_key(row):

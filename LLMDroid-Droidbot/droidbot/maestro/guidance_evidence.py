@@ -311,8 +311,8 @@ def _candidate_evidence(utg, candidate, source, attempted, text_attempts, histor
         return GuidanceEvidence('observed_transition', count, follow_up_actions=follow_ups)
     if len(events) == 1 and is_navigation_function(candidate.function):
         event, = events
-        if (_navigation_anchor(state, event) is not None and event.view.get('widget') is source.widget
-                and event.view.get('selected') is True):
+        if (_native_kind(event) == ActionKind.CLICK and event.view.get('widget') is source.widget
+                and (event.view.get('selected') is True or event.view.get('checked') is True)):
             return GuidanceEvidence(historical_navigation_noop=True)
     if text_origins.intersection(text_attempts) or any(utg.is_event_explored(event, state) for event in events):
         return GuidanceEvidence('attempted')

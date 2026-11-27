@@ -122,6 +122,41 @@ class ExplorationViewerTests(unittest.TestCase):
         self.assertEqual('CLICK', agent_events['Data'][0]['summary'])
         self.assertEqual('PASS', agent_events['Oracle'][0]['status'])
 
+    def test_two_follow_up_steps_keep_separate_events_images_and_parent_window(self):
+        self.put('exploration/status.json', {'mode': 'finished'})
+        self.put_lines('exploration/timeline.jsonl', [
+            {'seq': 1, 'tag': '2026-11-23_120010', 'before': 'a', 'after': 'b',
+             'before_view': 'screenshots/before1.png', 'after_view': 'screenshots/after1.png'},
+            {'seq': 2, 'tag': '2026-11-23_120020', 'before': 'b', 'after': 'c',
+             'before_view': 'screenshots/before2.png', 'after_view': 'screenshots/after2.png'},
+        ])
+        trace = [{'seq': 1, 'role': 'Policy', 'event': 'low_growth', 'run_id': 'run',
+                  'timestamp': '2026-11-23T12:00:00+08:00', 'candidate_count': 2}]
+        for step, tag in ((1, '2026-11-23_120010'), (2, '2026-11-23_120020')):
+            common = {'run_id': 'run', 'goal_id': f'child-{step}', 'parent_goal_id': 'parent',
+                      'follow_up_step': step}
+            trace.extend([
+                {'seq': len(trace) + 1, 'role': 'Planner', 'event': 'follow_up_planned',
+                 'target': {'label': f'Button {step}'}, **common},
+                {'seq': len(trace) + 2, 'role': 'Data', 'event': 'action_proposed',
+                 'action': {'action_id': f'a{step}', 'kind': 'CLICK'}, **common},
+                {'seq': len(trace) + 3, 'role': 'InputManager', 'event': 'execution_record',
+                 'record': {'action_id': f'a{step}', 'dispatched': True},
+                 'evidence_ref': f'events/event_{tag}.json', **common},
+                {'seq': len(trace) + 4, 'role': 'Oracle', 'event': 'follow_up_finished',
+                 'action_id': f'a{step}', 'status': 'PASS', **common},
+            ])
+        self.put_lines('maestro-trace.jsonl', trace)
+        replay = read_run(self.root)
+        for step, row in enumerate(replay['rows'], 1):
+            self.assertEqual(f'screenshots/after{step}.png', row['after_view'])
+            self.assertEqual(step, row['agent_events']['Planner'][0]['follow_up_step'])
+            self.assertEqual('parent', row['agent_events']['Planner'][0]['parent_goal_id'])
+            self.assertEqual(f'Button {step}', row['agent_events']['Planner'][0]['summary'])
+            self.assertEqual(step, row['agent_events']['Oracle'][0]['follow_up_step'])
+        marker, = replay['guidance_markers']
+        self.assertEqual([1, 2], [row['follow_up_step'] for row in marker['agent_events']['Planner']])
+
     def test_bad_or_ambiguous_rows_do_not_hide_the_replay_or_invent_attribution(self):
         self.put('exploration/status.json', {'mode': 'live'})
         self.put_lines('exploration/timeline.jsonl', [
