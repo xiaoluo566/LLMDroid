@@ -268,6 +268,15 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 
 本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 529 项通过（0 失败）；MAESTRO Python 模块语句覆盖率为 93.66%（3174/3389）。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
 
+## 跨 Fragment 稳定导航身份去重与已验收共享
+
+- 实时页面直点校验（`live_navigation_matches`）与跨状态历史转移检索（`_related_navigation`）继续保留含 `view_str` 的完整原生指纹，维持严格控件安全门禁。
+- 在导航候选去重、已验收记忆与失败路由共享（`navigation_action_key`、`verification_key`）以及比较席位（`_comparison_candidate`）中，当 `navigation_identity` 具备 `(foreground_activity, resource_id, (view_str, class, text, content_description))` 完整四元签名结构时，剥离随单 Activity 内 Fragment 树层级变化的 `view_str`，以 `(foreground_activity, resource_id, (class, text, content_description))` 作为跨 Fragment 稳定导航身份。
+- 不同 `foreground_activity`、不同 `resource_id`、不同 `(class, text, content_description)` 或不同目的地继续严格区分，不得误并。
+- 验收先以 TDD 失败用例覆盖去重及反例、比较席位排重及跨状态已验收导航不再以 `first_entry=True` 重复优先入选。
+
+本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 532 项通过（0 失败）；MAESTRO Python 模块语句覆盖率为 93.66%（3178/3393）。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

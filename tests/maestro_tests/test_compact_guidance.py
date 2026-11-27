@@ -486,3 +486,40 @@ class TestCompactGuidance:
         item = self.backend.requests[-1].payload['candidates'][0]
         assert item['goal_verified'] is True
         assert item['untried_destination_actions'] == 2
+
+    def test_verified_navigation_does_not_reappear_as_first_entry_across_fragments(self):
+        from dataclasses import replace
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        misc_a, live = self.candidate(1, 'misc_button', "navigate to 'Misc'")
+        misc_a = replace(misc_a, navigation_identity=('app/.Main', 'app:id/misc_button',
+                                                      ('hash-a', 'android.widget.LinearLayout', '', None)))
+        self.utg.maestro_route_costs = lambda: {1: 1, 2: 1, 3: 3}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
+        assert self.select((misc_a,), live) == misc_a
+        self.runtime.state = self.runtime.state._updated(status=GoalStatus.PASS)
+        self.runtime.finish('PASS', 'verified by test fixture')
+
+        misc_b = replace(self.candidate(2, 'misc_button', "navigate to 'Misc'")[0],
+                         navigation_identity=('app/.Main', 'app:id/misc_button',
+                                              ('hash-b', 'android.widget.LinearLayout', '', None)))
+        control = replace(self.candidate(3, 'control_button', "navigate to 'Control'")[0],
+                          navigation_identity=('app/.Main', 'app:id/control_button',
+                                               ('hash-c', 'android.widget.LinearLayout', '', None)))
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c3'}
+        evidence = {'c2': GuidanceEvidence('untried'), 'c3': GuidanceEvidence('untried')}
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((misc_b, control), live) == control
+        offered = self.backend.requests[-1].payload['candidates']
+        assert [item['candidate_id'] for item in offered] == ['c3']
+        assert offered[0]['first_entry'] is True
+
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        with patch('maestro.android_runtime.read_guidance_evidence',
+                   return_value={'c2': GuidanceEvidence('observed_transition', 2)}):
+            assert self.select((misc_b,), live) == misc_b
+        revisit_summary = self.backend.requests[-1].payload['candidates'][0]
+        assert revisit_summary['candidate_id'] == 'c2'
+        assert revisit_summary['goal_verified'] is True
+        assert revisit_summary['first_entry'] is False
+        assert revisit_summary['exploration_priority'] == 5

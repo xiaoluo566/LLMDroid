@@ -77,6 +77,14 @@ def is_navigation_function(function):
     ))
 
 
+def stable_navigation_identity(identity):
+    """Drop the hierarchy-sensitive view_str hash when a 4-part native signature is present."""
+    if (isinstance(identity, tuple) and len(identity) >= 3
+            and isinstance(identity[2], tuple) and len(identity[2]) == 4):
+        return (identity[0], identity[1], identity[2][1:]) + identity[3:]
+    return identity
+
+
 def navigation_action_key(candidate):
     """Use a verified original native control to identify a single navigation action."""
     if candidate.navigation_identity is None or not is_navigation_function(candidate.function):
@@ -117,7 +125,8 @@ def navigation_action_key(candidate):
         destination = stem
     if not destination:
         return None
-    return ('navigation', candidate.run_id, candidate.navigation_identity,
+    return ('navigation', candidate.run_id,
+            stable_navigation_identity(candidate.navigation_identity),
             destination, ActionKind.CLICK)
 
 

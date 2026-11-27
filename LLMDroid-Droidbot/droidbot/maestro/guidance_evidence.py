@@ -9,7 +9,7 @@ from .android_bridge import (
     _package_name, _text, _widget_bindings,
 )
 from .goal_selection import (bound_single_step, is_navigation_function, navigation_action_key,
-                             step_binding)
+                             stable_navigation_identity, step_binding)
 from .schemas import ActionKind
 
 
@@ -455,11 +455,13 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
 
 
 def _comparison_candidate(ranked, observed):
-    observed_anchors = {c.navigation_identity for c, _ in observed if c.navigation_identity}
+    observed_anchors = {stable_navigation_identity(c.navigation_identity)
+                        for c, _ in observed if c.navigation_identity}
     alternatives = []
     for candidate, summary in ranked:
         if (summary['coverage_score'] > 0 or summary['goal_verified'] or summary['recent_route_failure']
-                or candidate.navigation_identity in observed_anchors):
+                or (candidate.navigation_identity
+                    and stable_navigation_identity(candidate.navigation_identity) in observed_anchors)):
             continue
         native = navigation_action_key(candidate) is not None
         priority = summary['exploration_priority']

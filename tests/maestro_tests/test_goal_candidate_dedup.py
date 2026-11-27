@@ -180,6 +180,39 @@ class GoalCandidateDedupTests(unittest.TestCase):
                          for i in range(2))
         self.assertEqual(((first, second), ()), goal_selection.deduplicate_candidates((first, second)))
 
+    def test_navigation_dedup_and_verification_ignore_fragment_view_str_drift(self):
+        from maestro.guidance_evidence import verification_key
+
+        first = replace(candidate('c1', "navigate to 'Misc'", state='state1'),
+                        navigation_identity=('app/.Main', 'app:id/misc_button',
+                                             ('hash_frag_a', 'android.widget.LinearLayout', '', None)))
+        across_fragment = replace(first, candidate_id='c2', state_id='state130',
+                                  navigation_identity=('app/.Main', 'app:id/misc_button',
+                                                       ('hash_frag_b', 'android.widget.LinearLayout', '', None)))
+        kept, duplicates = goal_selection.deduplicate_candidates((first, across_fragment))
+        self.assertEqual((first,), kept)
+        self.assertEqual(((across_fragment, first),), duplicates)
+        self.assertEqual(verification_key(first), verification_key(across_fragment))
+
+        counterexamples = (
+            replace(across_fragment, navigation_identity=('app/.Main', 'app:id/misc_button',
+                                                          ('hash_frag_b', 'android.widget.Button', '', None))),
+            replace(across_fragment, navigation_identity=('app/.Main', 'app:id/misc_button',
+                                                          ('hash_frag_b', 'android.widget.LinearLayout', 'Other', None))),
+            replace(across_fragment, navigation_identity=('app/.Main', 'app:id/misc_button',
+                                                          ('hash_frag_b', 'android.widget.LinearLayout', '', 'Desc'))),
+            replace(across_fragment, navigation_identity=('app/.Other', 'app:id/misc_button',
+                                                          ('hash_frag_b', 'android.widget.LinearLayout', '', None))),
+            replace(across_fragment, navigation_identity=('app/.Main', 'app:id/other_button',
+                                                          ('hash_frag_b', 'android.widget.LinearLayout', '', None))),
+            replace(across_fragment, function="navigate to 'Timer'"),
+        )
+        for distinct in counterexamples:
+            with self.subTest(distinct=distinct.navigation_identity, fn=distinct.function):
+                self.assertEqual(((first, distinct), ()),
+                                 goal_selection.deduplicate_candidates((first, distinct)))
+                self.assertNotEqual(verification_key(first), verification_key(distinct))
+
 
 if __name__ == '__main__':
     unittest.main()

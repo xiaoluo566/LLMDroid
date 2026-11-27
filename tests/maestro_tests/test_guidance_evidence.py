@@ -625,3 +625,28 @@ def test_shortlist_and_comparison_deprioritize_anchor_missing_cluster_with_fallb
     assert [c.candidate_id for c, _ in guidance_shortlist((missing_local,), data, limit=2)] == ['missing']
     comp = _comparison_candidate([(missing_local, data['missing']), (other_local, data['other'])], ())
     assert comp is not None and comp[0].candidate_id == 'other'
+
+
+def test_comparison_candidate_excludes_same_navigation_with_different_view_str():
+    from maestro.guidance_evidence import _comparison_candidate
+
+    base = candidate()
+    observed_nav = replace(base, candidate_id='obs', function="navigate to 'Misc'",
+                           navigation_identity=('app/.Main', 'app:id/misc_button',
+                                                ('hash-a', 'android.widget.LinearLayout', None, None)))
+    frag_dup = replace(base, candidate_id='dup', function="navigate to 'Misc'", state_id='130',
+                       navigation_identity=('app/.Main', 'app:id/misc_button',
+                                            ('hash-b', 'android.widget.LinearLayout', None, None)))
+    distinct = replace(base, candidate_id='control', function="navigate to 'Control'", state_id='15',
+                       navigation_identity=('app/.Main', 'app:id/control_button',
+                                            ('hash-c', 'android.widget.LinearLayout', None, None)))
+    def summary(score, route, first=False):
+        return {'first_entry': first, 'coverage_score': score, 'exploration_priority': 1,
+                'goal_verified': False, 'recent_route_failure': False,
+                'anchor_missing_cluster': False, 'route_actions': route, 'source_rank': route}
+
+    picked = _comparison_candidate(
+        [(observed_nav, summary(0.4, 2)), (frag_dup, summary(0, 1, first=True)), (distinct, summary(0, 5, first=True))],
+        [(observed_nav, summary(0.4, 2))],
+    )
+    assert picked is not None and picked[0].candidate_id == 'control'
