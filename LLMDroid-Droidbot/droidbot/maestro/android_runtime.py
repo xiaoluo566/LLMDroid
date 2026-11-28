@@ -259,6 +259,11 @@ class AndroidRuntime:
                          or summaries[c.candidate_id]['unreached_navigation']
                          or summaries[c.candidate_id]['low_visit_cluster'])
                 )
+                if self._destination_has_fresh_work(current, page, stagnant, clusters):
+                    candidates = tuple(c for c in candidates if summaries[c.candidate_id]['route_actions'] == 0)
+                    if not candidates:
+                        self.write('Planner', 'window_chain_skipped', reason='fresh_destination_preserved')
+                        return None
                 high_impact = tuple(
                     c for c in candidates
                     if (summaries[c.candidate_id]['coverage_score'] > 0
@@ -328,6 +333,35 @@ class AndroidRuntime:
             return None
         self._activate_goal(selected)
         return selected.selection.candidate
+
+    def _destination_has_fresh_work(self, current, page, stagnant, clusters):
+        """Preserve newly unlocked low-visit subtrees that still have live untried clicks."""
+        if current is None or page is None or not self._belongs(current):
+            return False
+        cluster_id = None
+        current_id = getattr(current, 'state_str', None)
+        for group in (clusters or (), getattr(self.utg, 'clusters', ()) or ()):
+            for cluster in group:
+                get_id = getattr(cluster, 'get_id', None)
+                get_states = getattr(cluster, 'get_states', None)
+                if not callable(get_id) or not callable(get_states):
+                    continue
+                states = get_states() or ()
+                if any(state is current or (current_id and getattr(state, 'state_str', None) == current_id)
+                       for state in states):
+                    cluster_id = str(get_id())
+                    break
+            if cluster_id is not None:
+                break
+        if cluster_id is None and callable(getattr(current, 'get_cluster', None)):
+            cluster = current.get_cluster()
+            if cluster is not None and callable(getattr(cluster, 'get_id', None)):
+                cluster_id = str(cluster.get_id())
+        if cluster_id is None or cluster_id in stagnant:
+            return False
+        if cluster_state_counts(self.utg, clusters).get(cluster_id, 0) > 3:
+            return False
+        return bool(live_follow_up_actions(current, page, self.utg, self._attempted_follow_ups))
 
     def _rank_guidance(self, candidates, page, current_id, costs, source_ranks, evidence, current=None,
                        stagnant=None, *, sources=(), clusters=None):
@@ -1036,13 +1070,32 @@ class AndroidRuntime:
             and ((self.candidate is not None and is_navigation_function(self.candidate.function))
                  or self.goal_contract.kind in {'open_view', 'tutorial_list'})
         )
+        single_unsupported_click = (
+            self._guidance_budget is not None
+            and self.goal_contract.kind == 'unsupported'
+            and len(self.state.subgoals) == 1
+            and self.state.subgoals[0] == f'click:{self.goal_contract.target_widget_id}'
+            and self.state.last_action is not None
+            and self.state.last_action.kind == ActionKind.CLICK
+            and self.before is not None and self.before.state_id != page.state_id
+        )
         anchor = self.goal_contract.resource_id if self.goal_contract else None
         anchor_widget = self.candidate.target_widget_id if self.candidate else None
+        previous_resources = ({widget.resource_id for widget in self.before.widgets if widget.resource_id}
+                              if self.before is not None else set())
         self.finish(verdict.status, verdict.reason)
-        if verdict.status == 'PASS' and navigation:
-            self._start_follow_up(parent, device_state, page, evidence, options,
-                                  exclude_resource_ids=(anchor,) if anchor else (),
-                                  exclude_widget_ids=(anchor_widget,) if anchor_widget else ())
+        if verdict.status == 'PASS' and (navigation or single_unsupported_click):
+            exclude_resources = (
+                ((anchor,) if anchor else ())
+                if navigation else tuple(previous_resources | ({anchor} if anchor else set()))
+            )
+            self._start_follow_up(
+                parent, device_state, page, evidence,
+                options if navigation else (),
+                exclude_resource_ids=exclude_resources,
+                exclude_widget_ids=(anchor_widget,) if anchor_widget else (),
+                prefer_new_from_resource_ids=previous_resources if navigation else None,
+            )
 
     def _start_reactive_form(self, form, page, evidence):
         self.reactive_form_progress, self.state = begin_reactive_form(form, self.state, page, evidence)
@@ -1091,7 +1144,8 @@ class AndroidRuntime:
                    steps=self.state.subgoals, stage=step, evidence_ref=evidence)
 
     def _start_follow_up(self, parent, device_state, page, evidence, options, *,
-                         parent_goal_id=None, step=1, exclude_resource_ids=(), exclude_widget_ids=()):
+                         parent_goal_id=None, step=1, exclude_resource_ids=(), exclude_widget_ids=(),
+                         prefer_new_from_resource_ids=None):
         parent_goal_id = parent_goal_id or parent.goal_id
         reason = 'follow_up_no_live_untried_click'
         if parent.budget.events_left <= 0:
@@ -1099,9 +1153,12 @@ class AndroidRuntime:
         elif page.state_id == self.before.state_id:
             reason = 'follow_up_destination_unchanged'
         else:
-            live_options = live_follow_up_actions(device_state, page, self.utg, self._attempted_follow_ups,
-                                                  exclude_resource_ids=exclude_resource_ids,
-                                                  exclude_widget_ids=exclude_widget_ids)
+            live_options = live_follow_up_actions(
+                device_state, page, self.utg, self._attempted_follow_ups,
+                exclude_resource_ids=exclude_resource_ids,
+                exclude_widget_ids=exclude_widget_ids,
+                prefer_new_from_resource_ids=prefer_new_from_resource_ids,
+            )
             for option in (*options, *live_options):
                 if option.resource_id in exclude_resource_ids or option.widget_id in exclude_widget_ids:
                     continue

@@ -339,6 +339,19 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - 若合格链式候选中存在具备 `coverage_score > 0`、`first_entry` 或 `unreached_navigation` 的跨模块/高价值入口，则优先收敛至该高价值集合，仅当均不存在时再回退到纯 `low_visit_cluster` 局部动作。
    - 在 `ModelGoalSelector.choose_guidance` 指令中明确要求：当短名单中不存在正 `coverage_score` 候选时，`unreached_navigation`（通往未充分探索模块的原生导航入口）应优先于 `low_visit_cluster` 局部控件，即使后者的数值型 `exploration_priority` 更低（例如因曾有局部历史未转移导致导航入口为 `3`）。
 
+## 新解锁子树的链式保护与显露控件后续探索
+
+针对真实诊断暴露的“刚进入低访问子树即被链式续探切换走”以及“无文字锚点视图打开目标判 `PASS` 后未接力探索新显露控件”两类共性行为，继续在 MAESTRO §3.2 指导层扩展以下两条通用契约（不改动 §3.1 原始探索底座，无 App 特化）：
+
+1. **新解锁低访问子树的链式保护（`android_runtime.py`）**
+   - 在 `AndroidMaestroRuntime._destination_has_fresh_work(current, page, stagnant, clusters)` 中定位当前设备状态 `current` 所属页面簇（按对象标识或 `state_str` 匹配 `clusters` / `self.utg.clusters`）；若所属簇 ID `cid` 不在 `stagnant` 中、记录状态数满足 `cluster_state_counts(self.utg, clusters).get(cid, 0) <= 3`，且实时页面通过 `live_follow_up_actions(current, page, self.utg, self._attempted_follow_ups)` 仍存在未尝试的可点击控件，则认定当前处于“新解锁且尚有实时未探索工作”的子树中。
+   - 在 `select(..., chain=True)` 中，当 `_destination_has_fresh_work(...)` 为真时，链式候选仅保留当前页面本地可执行的动作（`summaries[c.candidate_id]['route_actions'] == 0`）；若无本地候选，则记录 `window_chain_skipped(reason='fresh_destination_preserved')` 并返回 `None`，让原探索继续消化刚打开的子树。若当前状态位于高访问簇（`> 3` 状态）、滞留簇、未入簇或已无实时未尝试点击控件，链式续探保持原有逻辑。
+
+2. **新显露控件优先排序与无文字 `unsupported` `PASS` 目标接力（`guidance_follow_up.py`、`android_runtime.py`）**
+   - `live_follow_up_actions(..., prefer_new_from_resource_ids=None)` 支持传入前置页面的 `resource_id` 集合，存在该参数时将本步新显露的控件（`action.resource_id` 不在前置集合中）排在原页面已存在控件之前，并保持组内按 `resource_id` 字典序排序。
+   - `_finish_goal` 保留既有 `navigation`（含 `is_navigation_function`、`open_view`、`tutorial_list`）的 `follow_up` 触发条件，并在第 1 步传入 `prefer_new_from_resource_ids=previous_resources`（前置页 `self.before` 的 `resource_id` 集合），使弹出菜单或局部面板中刚露出的入口优先于背景工具栏按钮。
+   - 紧凑引导模式下，当单一单击的 `unsupported` 目标（如无文本的展开菜单按钮）经 `GoalAgent` 等验收判 `PASS`、页面 `page.state_id != self.before.state_id` 时，也触发 `_start_follow_up(...)` 并以 `exclude_resource_ids = previous_resources | ({anchor} if anchor else set())` 限定只点击本步新显露的安全业务控件；若该控件进一步打开可编辑表单，则由已有反应式表单闭环自动接力。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

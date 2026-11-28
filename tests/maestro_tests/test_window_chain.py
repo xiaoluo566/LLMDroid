@@ -142,6 +142,75 @@ def test_chain_selects_short_reach_candidate_with_shared_budget_and_exclusions(w
     assert prior_exclusions | {verification_key(completed)} <= runtime._guidance_excluded
 
 
+def destination_with_live_work(case, *, visits=3, stagnant=False):
+    from maestro.android_bridge import snapshot_from_device
+    from maestro.guidance_evidence import cluster_state_counts, stagnant_clusters
+    from maestro.guidance_follow_up import live_follow_up_actions
+
+    current = case.destination('fresh-schedule', fixture.view('details', 'Details'))
+    members = (current, *(case.destination(f'earlier-{i}') for i in range(visits - 1)))
+    cluster = SimpleNamespace(get_id=lambda: 2, get_states=lambda: members)
+    current.get_cluster = lambda: cluster
+    utg = case.case.utg
+    utg.clusters = (*utg.clusters, cluster)
+    utg.app = SimpleNamespace(package_name='app')
+    if stagnant:
+        tab, _ = current.get_possible_input()
+        utg.transitions = [(current, tab, current)] * 12
+    page = snapshot_from_device(case.runtime.run_id, case.runtime.version, current)
+    assert cluster_state_counts(utg)['2'] == visits
+    assert ('2' in stagnant_clusters(utg)) is stagnant
+    assert [action.resource_id for action in live_follow_up_actions(current, page, utg, frozenset())] == [
+        'app:id/details',
+    ]
+    return current
+
+
+def test_chain_preserves_fresh_destination_without_spending_a_model_call(window, monkeypatch):
+    case, _, _ = window
+    current = destination_with_live_work(case)
+    remote = chain_candidate(case, 'statistics', 4)
+    chain_pool(case, monkeypatch, (remote,), route_costs={4: 2})
+    case.backend.responses['goal_selection'] = {'candidate_id': remote.candidate_id}
+    budget = case.runtime._guidance_budget
+    requests = tuple(case.backend.requests)
+
+    assert case.runtime.select(case.case.utg, current_state=current, chain=True) is None
+    assert [row['reason'] for row in case.records('window_chain_skipped')] == ['fresh_destination_preserved']
+    assert not case.records('window_chain_started')
+    assert tuple(case.backend.requests) == requests
+    assert case.runtime._guidance_budget == budget
+
+
+def test_chain_preserves_fresh_destination_but_keeps_local_candidate(window, monkeypatch):
+    case, _, _ = window
+    current = destination_with_live_work(case)
+    local = case.case.candidate(current, 'local', 'open details', widget=1, cluster='2')
+    remote = chain_candidate(case, 'statistics', 4)
+    chain_pool(case, monkeypatch, (remote, local), route_costs={4: 2})
+    case.backend.responses['goal_selection'] = {'candidate_id': local.candidate_id}
+
+    assert case.runtime.select(case.case.utg, current_state=current, chain=True) == local
+    offered = case.backend.requests[-1].payload['candidates']
+    assert [(row['candidate_id'], row['route_actions']) for row in offered] == [('local', 0)]
+    assert [row['candidate_id'] for row in case.records('window_chain_started')] == ['local']
+
+
+@pytest.mark.parametrize('visits,stagnant', [(4, False), (3, True)], ids=['high-visit', 'stagnant'])
+def test_chain_can_leave_a_high_visit_or_stagnant_destination(window, monkeypatch, visits, stagnant):
+    case, _, _ = window
+    current = destination_with_live_work(case, visits=visits, stagnant=stagnant)
+    remote = chain_candidate(case, 'statistics', 4)
+    chain_pool(case, monkeypatch, (remote,), route_costs={4: 2})
+    case.backend.responses['goal_selection'] = {'candidate_id': remote.candidate_id}
+
+    assert case.runtime.select(case.case.utg, current_state=current, chain=True) == remote
+    offered, = case.backend.requests[-1].payload['candidates']
+    assert offered['route_actions'] == 2
+    assert [row['candidate_id'] for row in case.records('window_chain_started')] == [remote.candidate_id]
+    assert not case.records('window_chain_skipped')
+
+
 @pytest.mark.parametrize('with_local', [False, True], ids=['navigation-only', 'with-low-visit-local'])
 def test_chain_offers_short_unreached_navigation_without_positive_coverage(window, monkeypatch, with_local):
     case, _, destination = window

@@ -156,6 +156,96 @@ class TestGuidanceFollowUp:
         assert not live_follow_up_actions(destination, snapshot, self.case.utg, frozenset(),
                                           exclude_widget_ids=(option.widget_id,))
 
+    def test_live_follow_up_prefers_new_resources_before_sorting_by_id(self):
+        from maestro.android_bridge import snapshot_from_device
+        from maestro.guidance_follow_up import live_follow_up_actions
+
+        destination = self.destination(
+            'opened-menu', fixture.view('zeta_new_entry', 'New entry'),
+            fixture.view('beta_toolbar', 'Sort settings'), fixture.view('gamma_new_entry', 'New details'),
+            fixture.view('alpha_toolbar', 'Display settings'),
+        )
+        page = snapshot_from_device(self.runtime.run_id, 0, destination)
+        prior_resources = frozenset({'app:id/alpha_toolbar', 'app:id/beta_toolbar'})
+
+        actions = live_follow_up_actions(destination, page, self.case.utg, frozenset(),
+                                         prefer_new_from_resource_ids=prior_resources)
+
+        assert [action.resource_id for action in actions] == [
+            'app:id/gamma_new_entry', 'app:id/zeta_new_entry', 'app:id/alpha_toolbar', 'app:id/beta_toolbar',
+        ]
+
+    def open_unsupported_menu(self, monkeypatch, *revealed):
+        from maestro.decision_backend import ModelResponse
+        from maestro.goal_oracle import NO_GOAL_RULE
+
+        def menu_page(fingerprint, index, expanded, controls=()):
+            icon = fixture.view('add_menu', '', selected=expanded)
+            toolbar = fixture.view('alpha_toolbar', 'Display settings')
+            return native_page(fingerprint, 'menu', icon, toolbar, *controls, index=index)
+
+        before = menu_page('menu-closed', 1, False)
+        destination = menu_page('menu-open', 2, True, revealed)
+        candidate = self.case.candidate(before, 'menu', 'open add menu')
+        self.case.utg.maestro_route_costs = lambda: {1: 0}
+        monkeypatch.setattr('maestro.android_bridge._event_classes', lambda: (Touch, None))
+        complete = self.backend.complete
+
+        def respond(request):
+            if request.role != 'goal_oracle':
+                return complete(request)
+            self.backend.requests.append(request)
+            facts = request.payload['observations'][-1]['after']
+            expanded, = [fact for fact in facts if fact['resource_id'] == 'app:id/add_menu']
+            assert expanded['selected'] is True and expanded['present_at_goal_start'] is False
+            return ModelResponse(request.request_id, {
+                'status': 'PASS', 'reason': 'The menu icon is now expanded',
+                'evidence_ids': [expanded['id']], 'recapture': False,
+            })
+
+        monkeypatch.setattr(self.backend, 'complete', respond)
+        assert self.case.select(candidate, current=before) == candidate
+        assert self.runtime._guidance_budget is not None
+        opener = self.runtime.prepare(before)
+        assert opener is not None and opener.view is before.views[0]
+        assert self.runtime.preflight(opener, before)
+        contract = self.runtime.goal_contract
+        assert (contract.kind, contract.reason) == ('unsupported', NO_GOAL_RULE)
+        assert self.runtime.state.subgoals == (f'click:{candidate.target_widget_id}',)
+        self.report(opener, before, destination, 'open-menu')
+        assessed, = self.records('goal_assessed')
+        assert (assessed['verdict_source'], assessed['assessment']['status']) == ('model', 'PASS')
+        parent, = self.records('goal_finished')
+        assert parent['status'] == 'PASS'
+        return destination, parent
+
+    def test_unsupported_pass_follows_only_the_new_entry_and_detects_its_form(self, monkeypatch):
+        entry = fixture.view('zeta_new_entry', 'Edit entry')
+        destination, parent = self.open_unsupported_menu(monkeypatch, entry)
+
+        child = self.runtime.prepare(destination)
+        assert child is not None and child.view is entry
+        assert self.runtime.preflight(child, destination)
+        planned, = self.records('follow_up_planned')
+        assert planned['goal_id'] == f"{parent['goal_id']}:follow-up"
+        assert planned['target']['resource_id'] == 'app:id/zeta_new_entry'
+
+        form = fixture.page(fixture.view('entry_name', '', editable=True), fixture.view('save_entry', 'Save'),
+                            fingerprint='entry-editor', index=3)
+        self.report(child, destination, form, 'open-editor')
+        detected, = self.records('reactive_form_detected')
+        assert detected['parent_goal_id'] == parent['goal_id']
+        assert self.runtime.state.current_subgoal.startswith('generate:')
+        assert self.records('goal_finished') == [parent]
+
+    def test_unsupported_pass_skips_follow_up_when_only_background_controls_remain(self, monkeypatch):
+        destination, parent = self.open_unsupported_menu(monkeypatch)
+
+        assert self.runtime.prepare(destination) is None
+        assert not self.records('follow_up_planned')
+        skipped, = self.records('follow_up_skipped')
+        assert skipped['parent_goal_id'] == parent['goal_id']
+
     def test_first_entry_discovers_real_untried_control_after_parent_pass(self, monkeypatch):
         parent = self.select(monkeypatch, first_entry=True)
         destination = self.destination('actual', fixture.view('add_note', 'Add note'))
