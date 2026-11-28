@@ -150,3 +150,40 @@ def test_runtime_marks_anchor_missing_state_and_scroll_only_on_retry():
             assert by_id['c3']['scroll_only'] is True
     finally:
         case.doCleanups()
+
+
+def test_runtime_reports_stale_and_low_visit_cluster_to_planner():
+    from types import SimpleNamespace
+    from maestro.android_bridge import GuidanceSource
+    case = fixture.AndroidArrivalRuntimeTests()
+    case.setUp()
+    try:
+        overlay = fixture.page(fixture.view('overlay', 'Welcome'), index=1, fingerprint='s1')
+        later = [fixture.page(fixture.view('other', 'Other'), index=i, fingerprint=f's{i}') for i in (2, 3)]
+        low = fixture.page(fixture.view('deep', 'Deep'), index=4, fingerprint='s4')
+        high = fixture.page(fixture.view('shallow', 'Shallow'), index=5, fingerprint='s5')
+        live = fixture.page(fixture.view('live', 'Live'), index=20, fingerprint='live')
+        candidates = (case.candidate(overlay, 'stale', 'open tutorial', cluster='1'),
+                      case.candidate(low, 'low', 'open deep', cluster='2'),
+                      case.candidate(high, 'high', 'open shallow', cluster='3'))
+        sources = tuple(GuidanceSource(c.candidate_id, page, None) for c, page in zip(candidates, (overlay, low, high)))
+        case.utg.clusters = tuple(SimpleNamespace(get_id=lambda i=i: i, get_states=lambda states=states: states)
+                                  for i, states in ((1, [overlay, *later]), (2, [low]),
+                                                    (3, [high, *later, overlay])))
+        case.utg.maestro_route_costs = lambda: {1: 1, 4: 1, 5: 1}
+        pool = CandidatePool(tuple(GuidanceFunction(c.candidate_id, c.target_cluster_id, c.function)
+                                   for c in candidates), candidates, sources)
+        evidence = {c.candidate_id: GuidanceEvidence('untried') for c in candidates}
+        case.backend.responses['goal_selection'] = {'candidate_id': 'low'}
+        with patch('maestro.android_runtime.read_candidate_pool', return_value=pool), \
+             patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch('maestro.android_runtime.stagnant_clusters', return_value=frozenset()):
+            assert case.runtime.select(case.utg, current_state=live) == candidates[1]
+        payload = case.backend.requests[0].payload
+        summaries = {item['candidate_id']: item for item in payload['candidates']}
+        assert summaries['stale']['stale_ephemeral_anchor'] is True
+        assert summaries['low']['low_visit_cluster'] is True
+        assert summaries['high']['low_visit_cluster'] is False
+        assert all(key in payload['instruction'] for key in ('stale_ephemeral_anchor', 'low_visit_cluster'))
+    finally:
+        case.doCleanups()

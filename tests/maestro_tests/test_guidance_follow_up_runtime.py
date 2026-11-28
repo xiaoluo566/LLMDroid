@@ -266,7 +266,7 @@ class TestGuidanceFollowUp:
         assert self.records('goal_finished') == [original]
         assert self.records('execution_record')[-1]['evidence_ref'] == 'events/event_child.json'
         assert self.runtime.prepare(result) is None
-        assert [request.role for request in self.backend.requests] == ['goal_selection', 'oracle']
+        assert [request.role for request in self.backend.requests] == ['goal_selection']
 
     @pytest.mark.parametrize('reason', ['missing', 'duplicate', 'already_attempted', 'submit'])
     def test_verified_navigation_skips_an_unusable_follow_up(self, monkeypatch, reason):

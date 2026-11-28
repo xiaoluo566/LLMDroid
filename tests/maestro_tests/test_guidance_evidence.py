@@ -684,3 +684,39 @@ def test_shortlist_separates_anchor_missing_state_cluster_and_scroll_only():
         'other_click', 'same_cluster_click', 'other_scroll', 'same_state_local']
     assert [c.candidate_id for c, _ in guidance_shortlist(pool, data, limit=3)] == [
         'other_click', 'same_cluster_click', 'other_scroll']
+
+
+@pytest.mark.parametrize('later_ids,present,expected', [
+    ([2, 3], False, True), ([2, 3], True, False), ([2], False, False),
+    ([2, 3, 4, 5], True, False),
+])
+def test_stale_ephemeral_anchor_requires_two_later_absent_states(later_ids, present, expected):
+    from maestro.guidance_evidence import stale_ephemeral_anchor
+    from . import test_android_arrival_runtime as fixture
+
+    original = fixture.page(fixture.view('overlay', 'Welcome'), index=1)
+    snap = snapshot_from_device('run', 0, original)
+    c = GoalCandidate('run', 'overlay', '1', 'open tutorial', 'states/state_1.json', '1',
+                      snap.widgets, snap.widgets[0].widget_id)
+    later = [fixture.page(*( [fixture.view('overlay', 'Welcome')] if present and n == later_ids[-1]
+                             else [fixture.view('other', 'Other')] ), index=n) for n in later_ids]
+    cluster = SimpleNamespace(get_id=lambda: 1, get_states=lambda: [original, *later])
+    assert stale_ephemeral_anchor(c, GuidanceSource('overlay', original, None), (cluster,)) is expected
+
+
+def test_shortlist_demotes_stale_and_prefers_low_visit_within_tier():
+    from maestro.guidance_evidence import guidance_shortlist
+    base = candidate()
+    ids = ('stale', 'missing', 'high', 'low')
+    pool = tuple(replace(base, candidate_id=k, function=f'open {k}', target_cluster_id=str(i))
+                 for i, k in enumerate(ids))
+    def summary(k):
+        return {'first_entry': False, 'coverage_score': 0, 'exploration_priority': 1,
+                'navigation_no_transition_origins': 0, 'in_stagnant_cluster': False,
+                'dismiss_action': False, 'unreached_navigation': False, 'route_actions': 1,
+                'source_rank': 1, 'anchor': {'resource_id': 'app:id/' + k},
+                'anchor_missing_state': k == 'missing', 'stale_ephemeral_anchor': k == 'stale',
+                'low_visit_cluster': k == 'low'}
+    ordered = [c.candidate_id for c, _ in guidance_shortlist(pool, {k: summary(k) for k in ids}, limit=4)]
+    assert ordered[:2] == ['low', 'high']
+    assert set(ordered[2:]) == {'stale', 'missing'}

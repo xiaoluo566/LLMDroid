@@ -6,8 +6,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from itertools import islice
 
-from .goal_selection import GoalCandidate
-from .guidance_pool import guidance_overview
+from .goal_selection import GoalCandidate, is_navigation_function
+from .guidance_pool import cluster_function_names, guidance_overview, maestro_cluster_order
 from .schemas import ActionKind, GoalStatus, PageSnapshot, WidgetSnapshot
 
 
@@ -285,25 +285,80 @@ def _bind_candidate(run_id, cluster, item, package_name, observations):
     ), "", GuidanceSource(item.candidate_id, state, original)
 
 
-def read_candidate_pool(run_id, utg, package_name, clusters=None):
-    """Keep baseline entries and report which ones can bind to a safe native action."""
-    ranked = tuple(islice(utg.clusters if clusters is None else clusters, 10))
-    overview = guidance_overview(ranked)
-    by_key = {f"State{cluster.get_id()}": cluster for cluster in ranked}
-    functions, candidates, sources, observations = [], [], [], {}
-    # Match the original Guidance dictionary, where repeated ranked clusters
-    # contribute one entry and keep the position of their first occurrence.
-    for key, entry in overview.items():
-        cluster = by_key[key]
+def _chrome_anchor_key(candidate, source):
+    widget = next((item for item in candidate.widgets if item.widget_id == candidate.target_widget_id), None)
+    if widget is None or not widget.resource_id:
+        return None
+    activity = getattr(getattr(source, 'state', None), 'foreground_activity', '') or ''
+    return activity, widget.resource_id, widget.widget_type
+
+
+def _bind_cluster_functions(run_id, ordered_clusters, package_name, observations, *, ignore_importance=False):
+    records = []
+    for cluster in ordered_clusters:
         cluster_id = str(cluster.get_id())
-        names = entry.get("FunctionList", ())
-        for number, name in enumerate(names, start=1):
+        for number, name in enumerate(cluster_function_names(cluster, ignore_importance=ignore_importance), start=1):
             item = GuidanceFunction(f"c{cluster_id}-f{number}", cluster_id, name)
             candidate, reason, source = _bind_candidate(run_id, cluster, item, package_name, observations)
-            functions.append(GuidanceFunction(item.candidate_id, cluster_id, name, reason))
-            if candidate is not None:
-                candidates.append(candidate)
-                sources.append(source)
+            records.append((GuidanceFunction(item.candidate_id, cluster_id, name, reason), candidate, source))
+    return records
+
+
+def read_candidate_pool(run_id, utg, package_name, clusters=None, *,
+                        include_all_clusters=False, per_cluster_limit=5):
+    """Keep baseline entries and report which ones can bind to a safe native action."""
+    if not include_all_clusters:
+        ranked = tuple(islice(utg.clusters if clusters is None else clusters, 10))
+        overview = guidance_overview(ranked)
+        by_key = {f"State{cluster.get_id()}": cluster for cluster in ranked}
+        functions, candidates, sources, observations = [], [], [], {}
+        # Match the original Guidance dictionary, where repeated ranked clusters
+        # contribute one entry and keep the position of their first occurrence.
+        for key, entry in overview.items():
+            cluster = by_key[key]
+            cluster_id = str(cluster.get_id())
+            names = entry.get("FunctionList", ())
+            for number, name in enumerate(names, start=1):
+                item = GuidanceFunction(f"c{cluster_id}-f{number}", cluster_id, name)
+                candidate, reason, source = _bind_candidate(run_id, cluster, item, package_name, observations)
+                functions.append(GuidanceFunction(item.candidate_id, cluster_id, name, reason))
+                if candidate is not None:
+                    candidates.append(candidate)
+                    sources.append(source)
+        return CandidatePool(tuple(functions), tuple(candidates), tuple(sources))
+
+    ordered = maestro_cluster_order(getattr(utg, "clusters", ()), clusters)
+    observations = {}
+    records = _bind_cluster_functions(run_id, ordered, package_name, observations, ignore_importance=False)
+    if not records:
+        records = _bind_cluster_functions(run_id, ordered, package_name, observations, ignore_importance=True)
+    anchor_clusters, nav_clusters = defaultdict(set), defaultdict(set)
+    for _, candidate, source in records:
+        if candidate is None:
+            continue
+        key = _chrome_anchor_key(candidate, source)
+        if key is None:
+            continue
+        anchor_clusters[key].add(candidate.target_cluster_id)
+        if is_navigation_function(candidate.function):
+            nav_clusters[key].add(candidate.target_cluster_id)
+    global_chrome = {key for key, seen in anchor_clusters.items()
+                     if len(seen) >= 3 or len(nav_clusters.get(key, ())) >= 2}
+
+    functions, candidates, sources = [], [], []
+    per_cluster_business = defaultdict(int)
+    for fn, candidate, source in records:
+        if candidate is None:
+            functions.append(fn)
+            continue
+        key = _chrome_anchor_key(candidate, source)
+        if key is None or key not in global_chrome:
+            if per_cluster_business[candidate.target_cluster_id] >= per_cluster_limit:
+                continue
+            per_cluster_business[candidate.target_cluster_id] += 1
+        functions.append(fn)
+        candidates.append(candidate)
+        sources.append(source)
     return CandidatePool(tuple(functions), tuple(candidates), tuple(sources))
 
 

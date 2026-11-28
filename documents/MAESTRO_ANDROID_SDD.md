@@ -286,6 +286,27 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 
 本轮离线验证结果：按指定虚拟环境执行 MAESTRO、TimePlanner 诊断和停止规则回归，共 535 项通过（0 失败）；MAESTRO Python 模块语句覆盖率为 93.68%（3188/3403）。`git diff --check` 通过，未触碰原论文 §3.1 底座模块；实机覆盖率变化仍待后续诊断验证。
 
+## 全量簇内去遮蔽候选、UTG 偏航桥接与确定性步骤规则
+
+本阶段严格限定在 MAESTRO §3.2 多 Agent 指导层（`droidbot/maestro/` 及 `utg_based_policy.py` 中仅当 `maestro_runtime` 启用时生效的分支），不改动原 §3.1 自主探索策略、状态分簇、`AndroLog` 低增长触发门与原 `guidance_overview()` 行为，不引入任何针对特定 App 包名、类名或功能词表的硬编码特判。
+
+1. **全量已分析簇读取与全局导航去遮蔽（`guidance_pool.py`、`android_bridge.py`）**
+   - 保留原 `guidance_overview(ranked_clusters)` 给基准 LLMDroid 与非 compact 路径复用；新增 `maestro_cluster_order(utg_clusters, ranked_clusters)` 与 `cluster_function_names(cluster, ignore_importance=False)`。
+   - 当 `read_candidate_pool(..., include_all_clusters=True, per_cluster_limit=5)` 在 compact 低增长模式下调用时，先按 `ranked_clusters` 顺序排列并追加其余已分析簇，通过 `cluster.to_json(reanalysis=False)` 读取每个簇完整尚未测试（`importance > 0`）的 `Function List`（不支持 `to_json` 时自动回退 `write_overview_top5_tojson`；全局没有任何未测项时再回退 `ignore_importance=True`）。
+   - 完成绑定后识别跨簇重复的全局导航/工具栏（chrome）控件：同 `(activity, resource_id, widget_type)` 且 `resource_id` 非空出现在至少 3 个不同簇中，或明确单步导航候选出现在至少 2 个不同簇中。保留全局 chrome 候选参与后续去重和实时直达校验，同时为每个簇额外保留最多 `per_cluster_limit=5` 个**该簇专属的非 chrome 未测试功能**，消除底栏/顶栏全局入口对深层页面第 6 名以后专属功能的系统性遮蔽。
+
+2. **瞬态失效锚点衰减与低访问深层簇偏好（`guidance_evidence.py`、`android_runtime.py`、`goal_selection.py`）**
+   - 在 `_rank_guidance` 与选目标摘要中补充 `stale_ephemeral_anchor`：对非导航、不在当前实时页的候选，若其所属簇中存在至少 2 个 `state_id` 晚于源状态的观测页面，且其中最新至多 3 个页面均不存在匹配的可见可操作 `(resource_id, text, widget_type)` 原锚点（如已关闭的一次性欢迎引导），则标为 `stale_ephemeral_anchor=True` 并在短名单中与 `anchor_missing_state` 一并沉底。
+   - 补充 `low_visit_cluster`（非导航、非滞留、非关闭/取消、非纯滑动、非瞬态失效与锚点缺失、`exploration_priority <= 1` 且所属簇已观测状态数不超过 3），作为同层级排序的优先决策信号并同步写入 `choose_guidance` 模型指令说明。
+
+3. **UTG 到达偏航的两步局部桥接（`arrival_bridge.py`、`android_runtime.py`、`utg_based_policy.py`）**
+   - 在 compact 模式 `Mode.NAVIGATE` 阶段，当原 UTG 路径耗尽且到达校验报 `goal_anchor_missing` 时，在转入 `block_navigation` 前允许最多执行 `MAX_ARRIVAL_BRIDGE_STEPS = 2` 步安全揭示桥接动作（`CLICK` 或 `SWIPE_*`，自动排除关闭/取消动作、提交/保存/删除类控件及已尝试动作），由 `ArrivalBridgePlanner`（`role='arrival_bridge'`，Trace 记为 `Planner`）基于当前实时页控件和目标锚点特征提出单步动作并绑定原生 `InputEvent` 经 `InputManager` 派出。
+   - 下一步回到 `NAVIGATE` 重新执行 `__maestro_arrival_ready()`：若目标锚点已出现则直接进入 `Mode.TEST_FUNCTION`；若模型返回 `null` 或 2 步桥接后仍缺失目标锚点，则回退既有的 `block_navigation('goal_anchor_missing')` 与单次同触发重试机制。
+
+4. **确定性步骤规则与全链路单次超时重试（`android_runtime.py`、`goal_selection.py`、`arrival_bridge.py`）**
+   - 在 compact 低增长指导模式下，常规步骤执行前直接使用确定性 `propose_rule(action, state, snapshot)` 冻结 `ui_change` / `text_equals` 规则，不再同步触发 `ModelAndroidOracle` LLM 请求（固定 Goal / 非 compact canary 路径维持原行为）。
+   - 为 `_plan_at_arrival`（Trace 记录 `arrival_plan_timeout_retry`）、`_request_goal_verdict`（Trace 记录 `goal_verdict_timeout_retry`）与 `ArrivalBridgePlanner`（Trace 记录 `arrival_bridge_timeout_retry`）统一增加单次瞬时超时重试（仅在 `_is_timeout_error` 为真且预算 `model_calls_left > 0` 时触发一次）。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

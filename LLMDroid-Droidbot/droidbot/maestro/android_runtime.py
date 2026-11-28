@@ -1,4 +1,5 @@
 """Connect MAESTRO decisions to the original DroidBot policy and EventLog."""
+import inspect
 import json
 import logging
 import os
@@ -10,16 +11,17 @@ from uuid import uuid4
 from .android_arrival import anchor_problem, arrival_problem, candidate_origin
 from .android_bridge import OccludedActionError, bind_event, read_candidate_pool, snapshot_from_device
 from .android_oracle import AndroidOracle, ModelAndroidOracle, assess, propose_rule
+from .arrival_bridge import MAX_ARRIVAL_BRIDGE_STEPS, ArrivalBridgePlanner
 from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_observation
 from .creation_workflow import (assess_creation, begin_creation, creation_entity,
                                 creation_stage_ready, plan_submission, shows_creation_title)
 from .goal_agent import GoalObservation, ModelGoalOracle
-from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, bound_single_step,
+from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, _is_timeout_error, bound_single_step,
                              candidate_is_already_satisfied, deduplicate_candidates,
                              is_navigation_function, navigation_action_key, step_binding)
-from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, dismiss_action, guidance_shortlist,
+from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, cluster_state_counts, dismiss_action, guidance_shortlist,
                                live_navigation_controls, live_navigation_matches,
-                               read_guidance_evidence, stagnant_clusters, verification_key)
+                               read_guidance_evidence, stale_ephemeral_anchor, stagnant_clusters, verification_key)
 from .guidance_follow_up import (MAX_FOLLOW_UP_STEPS, GuidanceFollowUp, live_click_identity,
                                  live_follow_up_actions, previously_attempted)
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
@@ -29,8 +31,9 @@ from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
 from .visual_evidence import inspect_tutorial_overlay
 from .model_data import ModelDataAgent
 from .planner import FixedGoalPlanner
-from .schemas import (ActionKind, Budget, DecisionKind, ExecutionRecord, GoalState,
-                      GoalStatus, PageSnapshot, WidgetSnapshot)
+from .schemas import (ActionKind, ActionProposal, Budget, DecisionKind, ExecutionRecord,
+                      GoalSpec, GoalState, GoalStatus, PageSnapshot, WidgetSnapshot)
+from .session import create_goal_state
 from .trace import JsonlTrace
 
 
@@ -63,6 +66,7 @@ class TracedBackend:
 
     def complete(self, request):
         role = {'goal_selection': 'Planner', 'planner_stage': 'Planner',
+                'arrival_bridge': 'Planner',
                 'oracle': 'Oracle', 'goal_oracle': 'Oracle'}.get(request.role, 'Data')
         details = {key: request.payload[key] for key in
                    ('state_version', 'current_subgoal', 'constraints', 'allow_recapture')
@@ -125,10 +129,13 @@ class AndroidRuntime:
         self._recent_failed_guidance_routes = frozenset()
         self._verified_functions = frozenset()
         self._unavailable_targets = {}
+        self._arrival_bridge_steps = 0
+        self._arrival_bridge_attempted = frozenset()
         self.goal_contract = None
         self.filter_progress = None
         self.creation_progress = None
         self.visual_evidence = None
+        self.arrival_bridge_planner = ArrivalBridgePlanner(TracedBackend(backend, self))
         self.selector = ModelGoalSelector(
             TracedBackend(backend, self), selection_hint=(
                 'For this connectivity canary prioritize a function on the current page that exercises '
@@ -172,7 +179,20 @@ class AndroidRuntime:
             self._recent_failed_guidance_routes = self._failed_guidance_routes
             self._failed_guidance_routes = frozenset()
         self._guidance_retry_reason = None
-        pool = read_candidate_pool(self.run_id, utg, self.app.package_name, clusters)
+        self._arrival_bridge_steps = 0
+        self._arrival_bridge_attempted = frozenset()
+        try:
+            params = inspect.signature(read_candidate_pool).parameters.values()
+            accepts_all_clusters = any(
+                p.name == 'include_all_clusters' or p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in params
+            )
+        except (TypeError, ValueError):
+            accepts_all_clusters = False
+        pool = (read_candidate_pool(self.run_id, utg, self.app.package_name, clusters,
+                                    include_all_clusters=compact)
+                if accepts_all_clusters
+                else read_candidate_pool(self.run_id, utg, self.app.package_name, clusters))
         candidates = tuple(candidate for candidate in pool.candidates
                            if candidate.target_widget_id is not None)
         candidates = attach_navigation_identities(candidates, pool.sources)
@@ -194,7 +214,8 @@ class AndroidRuntime:
                 current_state_id = current.get_id()
             evidence = read_guidance_evidence(utg, candidates, pool.sources)
             candidates, summaries, route_rejections = self._rank_guidance(
-                candidates, page, current_state_id, costs(), source_ranks, evidence, current, stagnant)
+                candidates, page, current_state_id, costs(), source_ranks, evidence, current, stagnant,
+                sources=pool.sources, clusters=clusters)
         candidates, duplicates = deduplicate_candidates(candidates)
         deduplicated_count = len(candidates)
         if page is not None:
@@ -265,9 +286,12 @@ class AndroidRuntime:
         return selected.selection.candidate
 
     def _rank_guidance(self, candidates, page, current_id, costs, source_ranks, evidence, current=None,
-                       stagnant=None):
+                       stagnant=None, *, sources=(), clusters=None):
         if stagnant is None:
             stagnant = stagnant_clusters(self.utg)
+        all_clusters = clusters if clusters is not None else getattr(self.utg, 'clusters', ())
+        sources_by_id = {source.candidate_id: source for source in sources}
+        cluster_counts = cluster_state_counts(self.utg, clusters)
         summaries, ranked, rejected = {}, [], []
         try:
             controls = live_navigation_controls(current, page)
@@ -301,6 +325,33 @@ class AndroidRuntime:
             follow_up = value.follow_up_actions
             score = 0 if deprioritized else len(follow_up) / (cost + 1)
             first_entry = bool(navigation_key and not deprioritized and value.anchor_history == 'untried')
+            anchor_missing_cluster = bool(
+                not present and not is_navigation_function(candidate.function)
+                and (candidate.state_id in self._guidance_missing_anchor_states
+                     or candidate.target_cluster_id in self._guidance_missing_anchor_clusters)
+            )
+            anchor_missing_state = bool(
+                not present and not is_navigation_function(candidate.function)
+                and candidate.state_id in self._guidance_missing_anchor_states
+            )
+            stale_anchor = bool(
+                not present and stale_ephemeral_anchor(
+                    candidate, sources_by_id.get(candidate.candidate_id), all_clusters)
+            )
+            scroll_only = bool(
+                anchor.allowed_actions
+                and all(kind.value.startswith('SWIPE_') for kind in anchor.allowed_actions)
+            )
+            is_dismiss = dismiss_action(candidate.function, anchor.resource_id)
+            in_stagnant = candidate.target_cluster_id in stagnant
+            visits = cluster_counts.get(candidate.target_cluster_id)
+            low_visit = bool(
+                visits is not None and visits <= 3
+                and not is_navigation_function(candidate.function)
+                and not in_stagnant and not is_dismiss and not scroll_only
+                and not stale_anchor and not anchor_missing_state and not anchor_missing_cluster
+                and priority <= 1
+            )
             summaries[candidate.candidate_id] = {
                 'candidate_id': candidate.candidate_id, 'function': candidate.function[:240],
                 'source_rank': rank, 'route_actions': cost, 'current_page': present,
@@ -313,25 +364,17 @@ class AndroidRuntime:
                 'recent_route_failure': recent_route_failure,
                 'coverage_score': score,
                 'first_entry': first_entry,
-                'in_stagnant_cluster': candidate.target_cluster_id in stagnant,
+                'in_stagnant_cluster': in_stagnant,
                 'unreached_navigation': bool(navigation_key and not deprioritized
                                              and value.anchor_history == 'attempted'
                                              and value.navigation_success_origins == 0
                                              and value.untried_destination_actions is None),
-                'anchor_missing_cluster': bool(
-                    not present and not is_navigation_function(candidate.function)
-                    and (candidate.state_id in self._guidance_missing_anchor_states
-                         or candidate.target_cluster_id in self._guidance_missing_anchor_clusters)
-                ),
-                'anchor_missing_state': bool(
-                    not present and not is_navigation_function(candidate.function)
-                    and candidate.state_id in self._guidance_missing_anchor_states
-                ),
-                'scroll_only': bool(
-                    anchor.allowed_actions
-                    and all(kind.value.startswith('SWIPE_') for kind in anchor.allowed_actions)
-                ),
-                'dismiss_action': dismiss_action(candidate.function, anchor.resource_id),
+                'anchor_missing_cluster': anchor_missing_cluster,
+                'anchor_missing_state': anchor_missing_state,
+                'stale_ephemeral_anchor': stale_anchor,
+                'low_visit_cluster': low_visit,
+                'scroll_only': scroll_only,
+                'dismiss_action': is_dismiss,
                 'follow_up_actions': [{'kind': action.kind.value, 'resource_id': action.resource_id,
                                        'label': action.label} for action in follow_up],
                 'anchor': {'id': anchor.widget_id, 'type': anchor.widget_type,
@@ -461,6 +504,67 @@ class AndroidRuntime:
                 self._guidance_retry_reason = reason
         self.finish('BLOCKED', reason, mark_attempted=False)
 
+    def plan_arrival_bridge(self, device_state):
+        if (self.candidate is None or self.uncertain_write or not self._belongs(device_state)
+                or self._arrival_bridge_steps >= MAX_ARRIVAL_BRIDGE_STEPS):
+            return None
+        version = self.state.state_version if self.state else self.version
+        try:
+            snapshot = snapshot_from_device(self.run_id, version, device_state)
+        except (OSError, ValueError):
+            return None
+        budget = (self._guidance_budget if self._guidance_budget is not None
+                  else self.state.budget if self.state is not None else Budget())
+        if budget.model_calls_left <= 0:
+            return None
+        source_overview = ''
+        for cluster in getattr(self.utg, 'clusters', ()) or ():
+            if callable(getattr(cluster, 'get_id', None)) and str(cluster.get_id()) == self.candidate.target_cluster_id:
+                if callable(getattr(cluster, 'to_json', None)):
+                    data = cluster.to_json(reanalysis=False)
+                    if isinstance(data, dict) and isinstance(data.get('Overview'), str):
+                        source_overview = data['Overview']
+                break
+        attempted = tuple(sorted(self._arrival_bridge_attempted))
+        outcome = self.arrival_bridge_planner.plan(
+            self.run_id, snapshot, self.candidate, budget, f'{self.run_id}:{uuid4().hex}:bridge',
+            source_overview=source_overview, attempted_steps=attempted,
+        )
+        if outcome.budget is not None:
+            budget = outcome.budget
+        if outcome.action is None and outcome.timed_out and budget.model_calls_left > 0:
+            self.write('Planner', 'arrival_bridge_timeout_retry', reason=outcome.error,
+                       request_id=outcome.request_id)
+            outcome = self.arrival_bridge_planner.plan(
+                self.run_id, snapshot, self.candidate, budget, f'{self.run_id}:{uuid4().hex}:bridge',
+                source_overview=source_overview, attempted_steps=attempted,
+            )
+            if outcome.budget is not None:
+                budget = outcome.budget
+        if self._guidance_budget is not None:
+            self._guidance_budget = budget
+        if self.state is not None:
+            self.state = self.state._updated(budget=budget)
+        if outcome.action is None:
+            return None
+        try:
+            kind, widget_id = step_binding(outcome.action)
+            action = ActionProposal(f'{self.run_id}:bridge:{self._arrival_bridge_steps + 1}',
+                                    kind, widget_id, snapshot.state_version)
+            transient = create_goal_state(
+                self.run_id, GoalSpec(self.candidate.candidate_id, self.candidate.function, (outcome.action,)),
+                snapshot.state_version, budget,
+            ).with_pending_action(action)
+            event = bind_event(action, device_state, snapshot, transient)
+        except (ValueError, KeyError, OccludedActionError):
+            self._arrival_bridge_attempted |= {outcome.action}
+            return None
+        self._arrival_bridge_steps += 1
+        self._arrival_bridge_attempted |= {outcome.action}
+        self.write('Planner', 'arrival_bridge_planned', action=outcome.action,
+                   bridge_step=self._arrival_bridge_steps, request_id=outcome.request_id)
+        return event
+
     def finish(self, status, reason, *, mark_attempted=True, evidence_ref=None):
         if self._active_follow_up is not None:
             action = self.state.last_action if self.state is not None else None
@@ -471,6 +575,8 @@ class AndroidRuntime:
         else:
             self._finish_function(status, reason, mark_attempted)
         self._follow_up_options = ()
+        self._arrival_bridge_steps = 0
+        self._arrival_bridge_attempted = frozenset()
         self.state, self.pending, self.feedback = None, None, None
         self._guidance_pending = None
         self._dispatch_block = None
@@ -571,7 +677,7 @@ class AndroidRuntime:
         action = outcome.result.action
         try:
             event = bind_event(action, device_state, snapshot, self.state)
-            if self._active_follow_up is None:
+            if self._active_follow_up is None and self._guidance_budget is None:
                 self.state = self.state._updated(budget=self.state.budget.consume_model_call())
                 rule = self.oracle.propose_rule(action, self.state, snapshot).rule
             else:
@@ -596,6 +702,13 @@ class AndroidRuntime:
         plan_request_id = f'{choice.request_id}:arrival'
         selected = self.selector.select(self.run_id, (observed,), choice.budget,
                                         plan_request_id, role='planner_stage')
+        if selected.selection is None and selected.timed_out and selected.budget.model_calls_left > 0:
+            self.write('Planner', 'arrival_plan_timeout_retry', reason=selected.error,
+                       request_id=plan_request_id)
+            retry_request_id = f'{choice.request_id}:arrival:retry'
+            selected = self.selector.select(self.run_id, (observed,), selected.budget,
+                                            retry_request_id, role='planner_stage')
+            plan_request_id = retry_request_id
         self._guidance_budget = selected.budget
         if selected.selection is None:
             self.write('Planner', 'plan_rejected', reason=selected.error,
@@ -890,8 +1003,17 @@ class AndroidRuntime:
 
     def _request_goal_verdict(self, allow_recapture):
         self.state = self.state._updated(budget=self.state.budget.consume_model_call())
-        return self.goal_agent.assess(self.state, self.goal_observations,
-                                      allow_recapture=allow_recapture)
+        try:
+            return self.goal_agent.assess(self.state, self.goal_observations,
+                                          allow_recapture=allow_recapture)
+        except Exception as error:
+            if (self._guidance_budget is None or not _is_timeout_error(error)
+                    or self.state.budget.model_calls_left <= 0):
+                raise
+            self.write('Oracle', 'goal_verdict_timeout_retry', error_type=type(error).__name__)
+            self.state = self.state._updated(budget=self.state.budget.consume_model_call())
+            return self.goal_agent.assess(self.state, self.goal_observations,
+                                          allow_recapture=allow_recapture)
 
     def _recapture_goal(self, device):
         latest = self.goal_observations[-1]

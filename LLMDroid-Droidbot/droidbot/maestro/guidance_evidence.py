@@ -6,7 +6,7 @@ import re
 from .android_arrival import anchor_problem, candidate_origin
 from .android_bridge import (
     _NATIVE_ACTIONS, _ancestor_ids, _declared_actions, _native_events_by_view,
-    _package_name, _text, _widget_bindings,
+    _package_name, _text, _widget_bindings, _widget_kind,
 )
 from .goal_selection import (bound_single_step, is_navigation_function, navigation_action_key,
                              stable_navigation_identity, step_binding)
@@ -385,13 +385,81 @@ def read_guidance_evidence(utg, candidates, sources):
             for candidate in candidates if candidate.candidate_id in by_id}
 
 
+def cluster_state_counts(utg, clusters=None):
+    """Count recorded states per cluster safely across mock and native UTG graphs."""
+    counts = {}
+    for group in (clusters or (), getattr(utg, 'clusters', ()) or ()):
+        for cluster in group:
+            get_id = getattr(cluster, 'get_id', None)
+            get_states = getattr(cluster, 'get_states', None)
+            if not callable(get_id) or not callable(get_states):
+                continue
+            try:
+                counts[str(get_id())] = len(get_states())
+            except TypeError:
+                continue
+    return counts
+
+
+def _state_has_visible_anchor(state, anchor):
+    for view in getattr(state, 'views', ()) or ():
+        if not isinstance(view, dict) or not view.get('visible') or not view.get('enabled'):
+            continue
+        if (view.get('resource_id') or None) != anchor.resource_id:
+            continue
+        if _widget_kind(view) != anchor.widget_type:
+            continue
+        label = _text(view, 'text')
+        if not view.get('editable'):
+            label = label or _text(view, 'content_description')
+        if label == anchor.text:
+            return True
+    return False
+
+
+def stale_ephemeral_anchor(candidate, source, clusters, *, min_later_states=2, recent_window=3):
+    """Detect historical non-navigation overlays absent from all recent later cluster captures."""
+    if source is None or is_navigation_function(candidate.function):
+        return False
+    source_state = getattr(source, 'state', None)
+    get_source_id = getattr(source_state, 'get_id', None)
+    try:
+        source_id = int(get_source_id()) if callable(get_source_id) else int(candidate.state_id)
+    except (TypeError, ValueError):
+        return False
+    anchor = next((w for w in candidate.widgets if w.widget_id == candidate.target_widget_id), None)
+    if anchor is None:
+        return False
+    cluster = next((c for c in (clusters or ())
+                    if callable(getattr(c, 'get_id', None)) and str(c.get_id()) == candidate.target_cluster_id), None)
+    get_states = getattr(cluster, 'get_states', None)
+    if cluster is None or not callable(get_states):
+        return False
+    later = []
+    for state in get_states() or ():
+        get_id = getattr(state, 'get_id', None)
+        if not callable(get_id):
+            continue
+        try:
+            state_id = int(get_id())
+        except (TypeError, ValueError):
+            continue
+        if state_id > source_id:
+            later.append((state_id, state))
+    if len(later) < min_later_states:
+        return False
+    later.sort(key=lambda item: item[0], reverse=True)
+    recent = [state for _, state in later[:recent_window]]
+    return not any(_state_has_visible_anchor(state, anchor) for state in recent)
+
+
 def _shortlist_tier(candidate, summary, *, unreached_first=False):
     same_cluster_missing = summary.get('anchor_missing_cluster', False)
     keep_clickable_in_cluster = (
         summary.get('exploration_priority', 5) <= 1 and not summary.get('scroll_only', False)
     )
     return (
-        summary.get('anchor_missing_state', False),
+        summary.get('anchor_missing_state', False) or summary.get('stale_ephemeral_anchor', False),
         summary.get('in_stagnant_cluster', False) and not is_navigation_function(candidate.function),
         summary.get('dismiss_action', False),
         not unreached_first,
@@ -443,6 +511,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
         best = min(eligible, key=lambda i: (
             *_shortlist_tier(ranked[i][0], ranked[i][1]),
             ranked[i][1]['exploration_priority'],
+            not ranked[i][1].get('low_visit_cluster', False),
             -ranked[i][1]['coverage_score'],
             ranked[i][1]['navigation_no_transition_origins'] > 0,
             bool(ranked[i][1].get('anchor', {}).get('resource_id')) and

@@ -59,6 +59,7 @@ class UtgBasedInputPolicy(InputPolicy):
             self.maestro_runtime = AndroidRuntime(app, self.__llm_agent.maestro_backend())
         self.__current_mode: Mode = Mode.EXPLORE
         self.__maestro_guidance_arrived = False
+        self.__maestro_bridge_event: Optional[InputEvent] = None
 
         # cv monitor
         self.__cv_monitor: Optional[CodeCoverageMonitor] = None
@@ -336,6 +337,16 @@ class UtgBasedInputPolicy(InputPolicy):
             return
 
         if self.__current_mode == Mode.NAVIGATE:
+            if self.maestro_runtime is not None and self.__maestro_bridge_event is not None:
+                self.__maestro_bridge_event = None
+                if self.__take_live_navigation():
+                    return
+                if self.__maestro_arrival_ready():
+                    self.__on_navigate_over(True)
+                    self.__prepare_test_function()
+                else:
+                    self.__on_navigate_failed()
+                return
             if self.maestro_runtime is not None and self.__take_live_navigation():
                 return
             status = self.__guide_check()
@@ -445,6 +456,11 @@ class UtgBasedInputPolicy(InputPolicy):
             self.__current_path = self.__paths[0]
             self.__paths.pop(0)
         elif self.maestro_runtime is not None:
+            if self.__maestro_arrival_problem == 'goal_anchor_missing':
+                bridge = self.maestro_runtime.plan_arrival_bridge(self._live_state)
+                if isinstance(bridge, InputEvent):
+                    self.__maestro_bridge_event = bridge
+                    return
             self.__on_navigate_over(False)
         # If it is empty, check the number of failures
         elif self.__failure_in_single_round < 3:
@@ -489,6 +505,7 @@ class UtgBasedInputPolicy(InputPolicy):
         self.__current_path = None
         self.__paths = []
         self.__maestro_arrival_problem = None
+        self.__maestro_bridge_event = None
         self.__failure_in_single_round = 0
         self.__current_similarity_check = self.max_similarity
         if not success and not self.__retry_maestro_guidance():
@@ -537,6 +554,7 @@ class UtgBasedInputPolicy(InputPolicy):
         if self.maestro_runtime is None and mark_tested:
             self.__llm_agent.add_tested_function()
         self.__function_to_test = ''
+        self.__maestro_bridge_event = None
         # reanalyze clusters
         self.__additional_cluster_analysis()
 
@@ -557,6 +575,8 @@ class UtgBasedInputPolicy(InputPolicy):
             from .input_policy import InputInterruptedException
             raise InputInterruptedException('MAESTRO stopped before choosing another device action')
         if self.__current_mode == Mode.NAVIGATE:
+            if self.maestro_runtime is not None and self.__maestro_bridge_event is not None:
+                return self.__maestro_bridge_event
             if self.__current_path and self.__current_path.steps:
                 return self.__current_path.steps[0].event
             else:

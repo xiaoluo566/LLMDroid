@@ -440,3 +440,32 @@ class AndroidBridgeTests(unittest.TestCase):
             self.skipTest(f'DroidBot dependency unavailable: {error.name}')
         finally:
             sys.path.pop(0)
+
+
+def test_all_cluster_pool_unmasks_business_functions_after_shared_navigation():
+    from maestro.android_bridge import read_candidate_pool
+    from maestro.guidance_pool import guidance_overview
+
+    clusters = []
+    for i in range(1, 13):
+        names = [f"navigate to tab {n}" for n in range(5)] + [f"business {i}-{n}" for n in range(3)]
+        widgets = [object() for _ in names]
+        raw = page(*(view(f"example.app:id/{'tab' + str(n) if n < 5 else 'business' + str(i) + '_' + str(n)}",
+                          clickable=True, widget=widgets[n]) for n in range(8)), index=i)
+        cluster = Cluster(i, dict.fromkeys(names, raw))
+        cluster.get_function_target_widget = dict(zip(names, widgets)).get
+        cluster.to_json = lambda reanalysis=False, names=names: {'Function List': dict.fromkeys(names, 1)}
+        cluster.write_overview_top5_tojson = lambda out, ignore_importance=False, i=i, names=names: out.update(
+            {f'State{i}': {'FunctionList': names[:5]}})
+        clusters.append(cluster)
+    utg = SimpleNamespace(clusters=clusters)
+    overview = guidance_overview(clusters[:10])
+    assert len(overview) == 10 and all(len(x['FunctionList']) == 5 for x in overview.values())
+    baseline = read_candidate_pool('run', utg, 'example.app')
+    assert len(baseline.functions) == 50
+    assert all(int(c.target_cluster_id) <= 10 and not c.function.startswith('business') for c in baseline.candidates)
+    pool = read_candidate_pool('run', utg, 'example.app', include_all_clusters=True, per_cluster_limit=5)
+    keys = [(c.target_cluster_id, c.function) for c in pool.candidates]
+    assert len(keys) == len(set(keys))
+    for i in (1, 11, 12):
+        assert all((str(i), f'business {i}-{n}') in keys for n in range(3))

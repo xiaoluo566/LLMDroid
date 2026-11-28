@@ -581,3 +581,55 @@ class TestCompactGuidance:
             assert self.select((first, backup), live) is None
         assert len(double_timeout_calls) == 2
         assert [row['event'] for row in self.case.trace() if row['event'] == 'guidance_choice_rejected']
+
+
+    def test_compact_multistep_uses_rule_without_oracle_request(self):
+        candidate, _ = self.candidate(2, 'save', 'Save report')
+        _, elsewhere = self.candidate(1, 'other', 'Open other', fingerprint='elsewhere')
+        live = fixture.page(fixture.view('save', 'save'), fixture.view('field', '', editable=True),
+                            fingerprint='arrival', index=2)
+        self.utg.maestro_route_costs = lambda: {2: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        assert self.select((candidate,), elsewhere) == candidate
+        field = fixture.snapshot_from_device(self.runtime.run_id, 0, live).widgets[1]
+        self.backend.responses['planner_stage'] = {'candidate_id': 'c2', 'subgoals': [
+            f'text:{field.widget_id}=Report', f'click:{candidate.target_widget_id}']}
+        self.backend.responses['oracle'] = {'kind': 'text_equals', 'widget_id': field.widget_id}
+        with patch('maestro.android_bridge._event_classes', return_value=(Mock(), Mock())), \
+             patch('maestro.android_runtime.propose_rule', wraps=__import__(
+                 'maestro.android_runtime', fromlist=['propose_rule']).propose_rule) as rule:
+            assert self.runtime.prepare(live) is not None
+        assert rule.call_count == 1
+        assert [r.role for r in self.backend.requests] == ['goal_selection', 'planner_stage']
+
+    @pytest.mark.parametrize('timeout_type', [TimeoutError, type('APITimeoutError', (Exception,), {})])
+    def test_arrival_plan_retries_transient_timeout(self, timeout_type):
+        from maestro.decision_backend import ModelResponse
+        candidate, live = self.candidate(2, 'save', 'Save report')
+        self.utg.maestro_route_costs = lambda: {2: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        assert self.select((candidate,), live) == candidate
+        calls = []
+        def complete(request):
+            calls.append(request)
+            if len(calls) == 1:
+                raise timeout_type('timeout')
+            return ModelResponse(request.request_id, {'candidate_id': 'c2',
+                                 'subgoals': [f'click:{candidate.target_widget_id}']})
+        snapshot = fixture.snapshot_from_device(self.runtime.run_id, 0, live)
+        with patch.object(self.backend, 'complete', side_effect=complete):
+            assert self.runtime._plan_at_arrival(snapshot) is True
+        assert len(calls) == 2
+        assert any(row['event'] == 'arrival_plan_timeout_retry' for row in self.case.trace())
+
+    @pytest.mark.parametrize('timeout_type', [TimeoutError, type('APITimeoutError', (Exception,), {})])
+    def test_goal_verdict_retries_transient_timeout(self, timeout_type):
+        candidate, live = self.candidate(2, 'open', 'Open report')
+        self.utg.maestro_route_costs = lambda: {2: 1}
+        self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
+        assert self.select((candidate,), live) == candidate
+        result = object()
+        with patch.object(self.runtime.goal_agent, 'assess', side_effect=[timeout_type('timeout'), result]) as assess:
+            assert self.runtime._request_goal_verdict(False) is result
+        assert assess.call_count == 2
+        assert any(row['event'] == 'goal_verdict_timeout_retry' for row in self.case.trace())

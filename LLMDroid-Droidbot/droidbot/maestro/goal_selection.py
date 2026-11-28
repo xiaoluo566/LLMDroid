@@ -205,6 +205,7 @@ class GoalSelectionOutcome:
     model_output_tokens: Optional[int] = None
     request_id: str = ''
     validation_error: Optional[str] = None
+    timed_out: bool = False
 
     def create_state(self, state_version=0):
         """创建新 Goal；沿用选择消耗后的预算，保留候选来源，初始变量为空。"""
@@ -250,7 +251,8 @@ class ModelGoalSelector:
                             'in_stagnant_cluster 为真表示该页面簇近期反复滞留，低增长时应优先选择能离开滞留区或进入未充分探索区域的入口。'
                             'unreached_navigation 为真表示尚未观察到成功跳转的可达原生导航入口，无具体后续机会或滞留时优先于局部弹窗尝试。'
                             'anchor_missing_cluster 为真表示该簇在本次重试中已发生锚点缺失，非必要不重复选择同簇历史局部动作。'
-                            'anchor_missing_state 为真表示该动作与刚因锚点缺失阻塞的候选同源，scroll_only 为真表示仅支持滑动；重试时优先正常点击或输入。'
+                            'anchor_missing_state 为真表示该动作与刚因锚点缺失阻塞的候选同源，stale_ephemeral_anchor 为真表示该历史弹窗锚点在同簇最近画面已消失，scroll_only 为真表示仅支持滑动；优先正常点击或输入。'
+                            'low_visit_cluster 为真表示该深层页面簇访问次数很少且存在可点击或输入功能，应优先探索以解锁新区域。'
                             'dismiss_action 为真表示取消或关闭类动作，通常不带来新覆盖，仅作兜底。'
                             'follow_up_actions 来自历史目的页，表示可再探索的点击或输入机会。实际执行依赖实时页面。'
                             'first_entry 为真表示可达且尚未尝试的原生单击入口，目的页仍未知。'
@@ -308,9 +310,9 @@ class ModelGoalSelector:
                                         model_input_tokens=error.input_tokens,
                                         model_output_tokens=error.output_tokens,
                                         request_id=request_id)
-        except Exception:
+        except Exception as error:
             return GoalSelectionOutcome(charged, None, '目标选择失败或提案非法', *usage,
-                                        request_id=request_id)
+                                        request_id=request_id, timed_out=_is_timeout_error(error))
 
     def _request(self, candidates, request_id, *, role='goal_selection'):
         return ModelRequest(
