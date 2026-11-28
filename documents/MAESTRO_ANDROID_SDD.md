@@ -307,6 +307,26 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - 在 compact 低增长指导模式下，常规步骤执行前直接使用确定性 `propose_rule(action, state, snapshot)` 冻结 `ui_change` / `text_equals` 规则，不再同步触发 `ModelAndroidOracle` LLM 请求（固定 Goal / 非 compact canary 路径维持原行为）。
    - 为 `_plan_at_arrival`（Trace 记录 `arrival_plan_timeout_retry`）、`_request_goal_verdict`（Trace 记录 `goal_verdict_timeout_retry`）与 `ArrivalBridgePlanner`（Trace 记录 `arrival_bridge_timeout_retry`）统一增加单次瞬时超时重试（仅在 `_is_timeout_error` 为真且预算 `model_calls_left > 0` 时触发一次）。
 
+## 反应式多步表单闭环、打开视图后续探索与同窗口有界链式续探
+
+本阶段仍严格限定在 MAESTRO §3.2 多 Agent 指导层（`droidbot/maestro/` 及 `utg_based_policy.py` 中仅在 `self.maestro_runtime is not None` 成立时生效的分支），不改动原 §3.1 自主探索底座、状态分簇、`AndroLog` 触发门或 `guidance_overview()` 行为，也不加入针对特定 App 包名、类名或文案词表的硬编码特判。
+
+1. **反应式多步表单闭环（`reactive_form.py`、`android_runtime.py`）**
+   - 提供通用的表单发现规则 `detect_reactive_form(before, page)`：在 `before -> page` 发生真实页面切换（`before.state_id != page.state_id`）后，若 `page` 上存在至少 1 个**新出现且可见未遮挡的可编辑控件**（`widget_type in {'input', 'editable'}`、支持 `ActionKind.TEXT`，且自身 `resource_id`/`text` 不含 `search`/`find`/`filter`/`query`/`搜索`/`查找`/`筛选` 等检索类控件），同时存在且**仅存在 1 个明确无歧义的可见未遮挡提交动作控件**（`widget_type in {'button', 'clickable'}`、非 `checkable`、支持 `ActionKind.CLICK`，文本或资源名匹配通用确认/保存类语义 `save`/`create`/`add`/`done`/`ok`/`confirm`/`submit`/`apply`/`保存`/`创建`/`添加`/`完成`/`确定`/`确认`/`提交`/`应用`，并排除 `cancel`/`delete`/`remove`/`close`/`dismiss`/`取消`/`删除`/`移除`/`关闭`），且不强制要求必须存在文字 `Cancel` 按钮（兼容仅图标返回键页面）。
+   - 表单填写上限冻结为 `MAX_FORM_INPUTS = 2`：对前最多 2 个有效新建输入框依次规划 `generate:<widget_id>=form_input_<i>`（附 `min_length=1`、`max_length=48` 约束），全部确认输入后追加 `click:<submit_id>`。若剩余 `budget.events_left` 不足容纳“至少 1 次输入 + 1 次提交”或 `budget.model_calls_left` 不足，则不扩展表单。
+   - **两种触发入口（仅紧凑低增长模式 `self._guidance_budget is not None`）**：
+     - 入口 A（主目标扩展）：当 `goal_contract.kind == 'unsupported'` 的单步点击主目标执行后成功打开新表单（且未命中更专用的 `creation_workflow.py` 单名创建流，后者优先保持不变），直接扩展当前 `GoalState` 进入多步 `generate -> submit -> assess_reactive_form` 闭环，Trace 记录 `reactive_form_detected` 与 `reactive_form_stage_planned`。
+     - 入口 B（导航后续子表单）：当 `follow_up` 第一步点击经 Oracle 判 `PASS` 后实际打开了一个新表单（`detect_reactive_form(prior_page, page)` 非空），优先启动受父预算约束的反应式子表单会话替代盲目第 2 步点击，完成后写入 `reactive_form_finished` 并保留父导航既有 `PASS` 状态。
+   - **确定性结果验收（`assess_reactive_form`）**：仅当已实际执行确认值写入与提交点击、原表单输入控件全部关闭消失，且要么界面可见匹配某个已确认非空输入值的文本，要么页面已干净切离表单页且至少已确认 1 个非空字段值时判 `PASS`；表单仍停留原地或变化异常则闭环失败判 `UNKNOWN`。每步发送前在 `_prepare` 与 `preflight` 调用 `reactive_form_ready(...)` 校验表单稳定性，漂移即阻断（`reactive_form_changed`）。
+
+2. **将 `open_view` / `tutorial_list` 纳入 `follow_up` 后续探索资格（`android_runtime.py`）**
+   - 在紧凑低增长模式下，`_choose_guidance` 当 `selected_summary['coverage_score'] > 0` 且候选属于 `is_navigation_function(...)` 或预期产生 `open_view` / `tutorial_list` 跳转时收集历史 `follow_up_actions`；`_finish_goal` 在 `verdict.status == 'PASS'` 后，若候选属于 `is_navigation_function(candidate.function)` **或** `goal_contract.kind in {'open_view', 'tutorial_list'}`，统一触发 `_start_follow_up(...)` 在新打开的页面或设置子页继续安全点击或表单发现。
+
+3. **同引导窗口有界链式续探（`MAX_WINDOW_GOALS = 2`、`android_runtime.py`、`utg_based_policy.py`）**
+   - 在同一低增长窗口内，当主目标（含其 `follow_up` / 反应式表单）以 `PASS` 收尾，且未触发失败重试、无 `uncertain_write`、本窗口完成目标数 `< MAX_WINDOW_GOALS` 且尚未链式续探，同时共享预算仍满足 `events_left >= 10` 与 `model_calls_left >= 4` 时，允许通过 `claim_window_chain()` 发起至多 1 次窗口内链式选目标（`select(..., chain=True)`）。
+   - `select(..., chain=True)` 严格复用共享的 `_guidance_budget` 与 `_guidance_excluded`（含刚完成的主目标键），且仅从高价值短路由候选中筛选：`route_cost <= 3`、具备 `(coverage_score > 0 or first_entry or low_visit_cluster)`，且排除 `stale_ephemeral_anchor`、`anchor_missing_state`、`dismiss_action` 与 `scroll_only`。若无符合条件候选，写入 `window_chain_skipped` 并返回 `None` 交回 §3.1 `Mode.EXPLORE`；若选出候补则写入 `window_chain_started` 后按既有 UTG/实时直达协议执行。
+   - `utg_based_policy.py` 仅在 `self.maestro_runtime is not None` 分支新增 `__chain_maestro_guidance()`：当 `__prepare_test_function()` 中 `self.__event_by_llm is None` 且 `__retry_maestro_guidance()` 返回 `False` 时尝试 `__chain_maestro_guidance()`（严格判断 `self.maestro_runtime.claim_window_chain() is True`，避免影响已有 Mock 测试）。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

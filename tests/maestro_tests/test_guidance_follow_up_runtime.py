@@ -268,6 +268,33 @@ class TestGuidanceFollowUp:
         assert self.runtime.prepare(result) is None
         assert [request.role for request in self.backend.requests] == ['goal_selection']
 
+    def test_verified_open_view_explores_the_opened_settings_page(self, monkeypatch):
+        self.origin = native_page('home', 'home', fixture.view('data_settings', 'Data settings'), index=1)
+        self.candidate = self.case.candidate(self.origin, 'c1', 'open data settings')
+
+        def settings(fingerprint, *controls):
+            title = dict(fixture.view('toolbar_title', 'Data settings',
+                                      **{'class': 'android.widget.TextView'}), clickable=False)
+            return native_page(fingerprint, 'settings', title, *controls, index=2)
+
+        self.history = settings('settings-historical', fixture.view('display_options', 'Display options'))
+        opener = self.select(monkeypatch)
+        assert self.runtime.goal_contract.kind == 'open_view'
+        opened = settings('settings-open', fixture.view('notifications', 'Notifications'),
+                          fixture.view('display_options', 'Display options'))
+        self.report(opener, self.origin, opened, 'settings')
+
+        parent, = self.records('goal_finished')
+        assert parent['status'] == 'PASS'
+        plans = self.records('follow_up_planned')
+        assert len(plans) == 1, 'A verified open_view goal should start destination exploration'
+        planned, = plans
+        assert (planned['parent_goal_id'], planned['state_id']) == (parent['goal_id'], opened.state_str)
+        assert planned['target']['resource_id'] == 'app:id/display_options'
+        child = self.runtime.prepare(opened)
+        assert child is not None and child.view is opened.views[2]
+        assert self.runtime.preflight(child, opened)
+
     @pytest.mark.parametrize('reason', ['missing', 'duplicate', 'already_attempted', 'submit'])
     def test_verified_navigation_skips_an_unusable_follow_up(self, monkeypatch, reason):
         label = 'Apply filter' if reason == 'submit' else 'Filter'

@@ -307,6 +307,8 @@ class UtgBasedInputPolicy(InputPolicy):
                 and self.maestro_runtime.state is None):
             if self.__retry_maestro_guidance():
                 return
+            if self.__chain_maestro_guidance():
+                return
             self.__prepare_back_to_explore()
 
         if self.__current_mode == Mode.EXPLORE:
@@ -396,10 +398,13 @@ class UtgBasedInputPolicy(InputPolicy):
             self.logger.warning(f"There is no path from State{self.current_state.get_id()} to Cluster{self.__navigate_target}")
             self.__on_navigate_failed()
 
-    def __prepare_maestro_navigation(self, *, retry=False):
+    def __prepare_maestro_navigation(self, *, retry=False, chain=False):
+        kwargs = {'retry': retry}
+        if chain:
+            kwargs['chain'] = True
         candidate = self.maestro_runtime.select(
             self.utg, self.__llm_agent.maestro_ranked_clusters(), current_state=self._live_state,
-            current_state_id=self.current_state.get_id(), retry=retry)
+            current_state_id=self.current_state.get_id(), **kwargs)
         if candidate is None:
             if not self.__retry_maestro_guidance():
                 self.__prepare_back_to_explore()
@@ -427,6 +432,13 @@ class UtgBasedInputPolicy(InputPolicy):
             return False
         self.__current_mode = Mode.NAVIGATE
         self.__prepare_maestro_navigation(retry=True)
+        return True
+
+    def __chain_maestro_guidance(self):
+        if self.maestro_runtime is None or self.maestro_runtime.claim_window_chain() is not True:
+            return False
+        self.__current_mode = Mode.NAVIGATE
+        self.__prepare_maestro_navigation(chain=True)
         return True
 
     def __take_live_navigation(self):
@@ -518,7 +530,8 @@ class UtgBasedInputPolicy(InputPolicy):
                 raise InputInterruptedException('MAESTRO dispatch is uncertain; preserve evidence and stop')
             self.__event_by_llm = self.maestro_runtime.prepare(self._live_state)
             if self.__event_by_llm is None:
-                self.__retry_maestro_guidance()
+                if not self.__retry_maestro_guidance():
+                    self.__chain_maestro_guidance()
             return
         if self.__executed_steps < 5:
             # ask gpt to choose action
