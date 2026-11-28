@@ -1,5 +1,7 @@
 """Compact guidance can claim and spend one shared window continuation."""
+import re
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -8,7 +10,7 @@ from . import test_android_arrival_runtime as fixture
 from . import test_guidance_follow_up_runtime as follow_up
 from . import test_maestro_navigation_arrival as navigation
 from maestro.android_arrival import candidate_origin
-from maestro.android_bridge import CandidatePool
+from maestro.android_bridge import CandidatePool, GuidanceSource
 from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence, verification_key
 from maestro.schemas import ActionKind, Budget
 
@@ -138,6 +140,77 @@ def test_chain_selects_short_reach_candidate_with_shared_budget_and_exclusions(w
     assert runtime._guidance_budget == budget.consume_model_call()
     assert runtime.state.budget == runtime._guidance_budget
     assert prior_exclusions | {verification_key(completed)} <= runtime._guidance_excluded
+
+
+@pytest.mark.parametrize('with_local', [False, True], ids=['navigation-only', 'with-low-visit-local'])
+def test_chain_offers_short_unreached_navigation_without_positive_coverage(window, monkeypatch, with_local):
+    case, _, destination = window
+    utg = case.case.utg
+    stats = follow_up.native_page('module-tabs', 'tabs', fixture.view('stats', 'Statistics'), index=4)
+    nav = case.case.candidate(stats, 'nav', 'navigate to Statistics', cluster='4')
+    candidates = [nav]
+    sources = [GuidanceSource(nav.candidate_id, stats, stats.views[0]['widget'])]
+    utg.G.add_node(stats.state_str, state=stats)
+    utg.is_event_explored = lambda _, source: source is stats
+    utg.maestro_route_costs = lambda: {4: 3, 5: 1}
+    if with_local:
+        panel = follow_up.native_page('local-panel', 'panel', fixture.view('details', 'Details'), index=5)
+        local = case.case.candidate(panel, 'local', 'open details', cluster='5')
+        candidates.append(local)
+        sources.append(GuidanceSource(local.candidate_id, panel, panel.views[0]['widget']))
+        utg.G.add_node(panel.state_str, state=panel)
+        utg.clusters = (*utg.clusters, SimpleNamespace(get_id=lambda: 5, get_states=lambda: (panel,)))
+
+    pool = CandidatePool((), tuple(candidates), tuple(sources))
+    monkeypatch.setattr('maestro.android_runtime.read_candidate_pool', lambda *_: pool)
+    case.backend.responses['goal_selection'] = {'candidate_id': nav.candidate_id}
+    before = len(case.backend.requests)
+
+    selected = case.runtime.select(utg, current_state=destination, chain=True)
+
+    requests = case.backend.requests[before:]
+    assert len(requests) == 1, 'The zero-coverage navigation should reach the planner'
+    offered = requests[0].payload['candidates']
+    assert [row['candidate_id'] for row in offered] == ['nav']
+    assert offered[0]['unreached_navigation'] is True
+    assert offered[0]['coverage_score'] == 0
+    assert offered[0]['route_actions'] == 3
+    assert selected is not None and selected.candidate_id == nav.candidate_id
+
+
+def test_choose_guidance_explains_unreached_navigation_priority_without_positive_coverage(window):
+    from maestro.decision_backend import FakeDecisionBackend
+    from maestro.goal_selection import ModelGoalSelector
+
+    case, _, _ = window
+    nav = replace(chain_candidate(case, 'stats', 4), function='navigate to Statistics')
+    local = chain_candidate(case, 'details', 5)
+    backend = FakeDecisionBackend({'goal_selection': {'candidate_id': nav.candidate_id}})
+    summaries = (
+        (local, {'candidate_id': local.candidate_id, 'coverage_score': 0, 'low_visit_cluster': True,
+                 'unreached_navigation': False, 'exploration_priority': 1}),
+        (nav, {'candidate_id': nav.candidate_id, 'coverage_score': 0, 'low_visit_cluster': False,
+               'unreached_navigation': True, 'exploration_priority': 3}),
+    )
+    ModelGoalSelector(backend).choose_guidance(case.runtime.run_id, summaries, Budget(), 'choose')
+
+    request, = backend.requests
+    no_positive_score = (
+        r'(?:没有|不存在|不含|无)[^，。；]*(?:正(?:值|分|的)?\s*coverage_score'
+        r'|coverage_score\s*(?:>\s*0|大于\s*0|为正))'
+        r'|coverage_score\s*(?:(?:均|都)(?:为|是)\s*[0零]|(?:没有|无)正[值分]|不为正)'
+    )
+    priority = (
+        r'unreached_navigation\s*(?:[（(][^）)]*[）)]\s*)?(?:应|要)?\s*'
+        r'(?:优先于|优先级高于)[^。；]*?low_visit_cluster'
+        r'|(?:优先|先)(?:选择|考虑)?\s*unreached_navigation[^。；]*?'
+        r'(?:再(?:选择|考虑)|而非)[^。；]*?low_visit_cluster'
+    )
+    assert any(re.search(no_positive_score, sentence) and re.search(priority, sentence)
+               for sentence in re.split(r'[。！？]', request.payload['instruction'])), (
+        'The instruction should prioritize unreached_navigation over low_visit_cluster '
+        'when no candidate has a positive coverage_score'
+    )
 
 
 @pytest.mark.skipif(navigation.UtgBasedInputPolicy is None, reason='Native DroidBot dependencies unavailable')

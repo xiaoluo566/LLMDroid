@@ -327,6 +327,18 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - `select(..., chain=True)` 严格复用共享的 `_guidance_budget` 与 `_guidance_excluded`（含刚完成的主目标键），且仅从高价值短路由候选中筛选：`route_cost <= 3`、具备 `(coverage_score > 0 or first_entry or low_visit_cluster)`，且排除 `stale_ephemeral_anchor`、`anchor_missing_state`、`dismiss_action` 与 `scroll_only`。若无符合条件候选，写入 `window_chain_skipped` 并返回 `None` 交回 §3.1 `Mode.EXPLORE`；若选出候补则写入 `window_chain_started` 后按既有 UTG/实时直达协议执行。
    - `utg_based_policy.py` 仅在 `self.maestro_runtime is not None` 分支新增 `__chain_maestro_guidance()`：当 `__prepare_test_function()` 中 `self.__event_by_llm is None` 且 `__retry_maestro_guidance()` 返回 `False` 时尝试 `__chain_maestro_guidance()`（严格判断 `self.maestro_runtime.claim_window_chain() is True`，避免影响已有 Mock 测试）。
 
+## 占位空视图过滤与未到达模块在链式续探中的优先级
+
+本阶段继续严格限定在 MAESTRO §3.2 多 Agent 指导层（`droidbot/maestro/`），不改动 §3.1 原始探索底座，也不引入针对特定 App 的特化规则：
+
+1. **通用占位空视图过滤（`guidance_evidence.py`）**
+   - 在 `_follow_up(...)`（同时作用于历史目的页 `_destination_actions` 评分与实时后续探索 `live_follow_up_actions`）中，排除非业务交互性的通用空状态/占位视图控件：当控件规范化资源名匹配 `empty[_ ]?(view|state|text|message|list|label|placeholder)|placeholder([_ ]?(view|text|label))?|no[_ ]?(data|items|records|results|content)([_ ]?(view|text|label))?`，或可见文案匹配通用空状态提示（如 `no data/items/records/results/entries/statistics`、`nothing here/to show`、`暂无/没有/无...数据/记录/内容/结果/项目/条目/统计`）时直接返回 `None`，避免占位空视图虚增 `coverage_score` 或浪费 `follow_up` 点击机会。
+
+2. **链式续探与短名单指令中优先未到达跨模块入口（`android_runtime.py`、`goal_selection.py`）**
+   - 在 `select(..., chain=True)` 中，将 `unreached_navigation` 与 `coverage_score > 0`、`first_entry`、`low_visit_cluster` 一并纳入合格池（仍强制 `route_actions <= 3` 并排除 `stale_ephemeral_anchor`、`anchor_missing_state`、`dismiss_action`、`scroll_only`）。
+   - 若合格链式候选中存在具备 `coverage_score > 0`、`first_entry` 或 `unreached_navigation` 的跨模块/高价值入口，则优先收敛至该高价值集合，仅当均不存在时再回退到纯 `low_visit_cluster` 局部动作。
+   - 在 `ModelGoalSelector.choose_guidance` 指令中明确要求：当短名单中不存在正 `coverage_score` 候选时，`unreached_navigation`（通往未充分探索模块的原生导航入口）应优先于 `low_visit_cluster` 局部控件，即使后者的数值型 `exploration_priority` 更低（例如因曾有局部历史未转移导致导航入口为 `3`）。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

@@ -165,6 +165,28 @@ class TestGuidanceFollowUp:
         assert child is not None and child.view['resource_id'] == 'app:id/add_note'
         assert self.records('follow_up_planned')[0]['follow_up_step'] == 1
 
+    @pytest.mark.parametrize('has_business_control', [True, False], ids=['mixed', 'placeholder-only'])
+    def test_destination_follow_up_skips_clickable_empty_view(self, monkeypatch, has_business_control):
+        parent = self.select(monkeypatch, first_entry=True)
+        controls = [fixture.view('empty_view', '该时期无统计数据')]
+        if has_business_control:
+            controls.append(fixture.view('statistics_settings', 'Statistics settings'))
+        destination = self.destination('statistics', *controls)
+        self.report(parent, self.origin, destination, 'statistics')
+
+        assert [row['status'] for row in self.records('goal_finished')] == ['PASS']
+        child = self.runtime.prepare(destination)
+        if has_business_control:
+            assert child is not None and child.view is controls[1]
+            assert self.runtime.preflight(child, destination)
+            assert [row['target']['resource_id'] for row in self.records('follow_up_planned')] == [
+                'app:id/statistics_settings',
+            ]
+        else:
+            assert child is None
+            assert not self.records('follow_up_planned')
+            assert len(self.records('follow_up_skipped')) == 1
+
     def test_unavailable_historical_option_falls_back_to_other_live_business_control(self, monkeypatch):
         parent = self.select(monkeypatch)
         destination = self.destination('actual', fixture.view('create_note', 'Create note'))

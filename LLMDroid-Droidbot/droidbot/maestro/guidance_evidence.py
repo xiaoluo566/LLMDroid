@@ -34,6 +34,13 @@ _DISMISS_ACTION = re.compile(r'^(?:(?:cancel|dismiss|close|ignore|decline)\b|取
 _NEGATIVE_RESOURCE = re.compile(
     r'^(?:(?:button )?(?:default )?negative(?: button)?|'
     r'(?:cancel|dismiss|close|ignore|decline)(?: button)?)$', re.I)
+_PLACEHOLDER_RESOURCE = re.compile(
+    r'\b(?:empty (?:view|state|text|message|list|label|placeholder)'
+    r'|placeholder(?: (?:view|text|label))?'
+    r'|no (?:data|items|records|results|content)(?: (?:view|text|label))?)\b', re.I)
+_PLACEHOLDER_LABEL = re.compile(
+    r'^(?:no (?:data|items|records|results|entries|statistics)\b|nothing (?:here|to show)\b)'
+    r'|(?:暂无|没有|无).{0,6}(?:数据|记录|内容|结果|项目|条目|统计)$', re.I)
 
 
 def stagnant_clusters(utg, *, window=40, min_transitions=12, dominance=0.5):
@@ -66,6 +73,11 @@ def stagnant_clusters(utg, *, window=40, min_transitions=12, dominance=0.5):
 def dismiss_action(function, resource_id):
     name = _control_name((resource_id or '').rpartition('/')[2])
     return bool(_DISMISS_ACTION.match((function or '').strip()) or _NEGATIVE_RESOURCE.fullmatch(name))
+
+
+def _is_placeholder_control(resource_name, normalized_label):
+    return bool((resource_name and _PLACEHOLDER_RESOURCE.search(resource_name))
+                or (normalized_label and _PLACEHOLDER_LABEL.search(normalized_label)))
 
 
 @dataclass(frozen=True)
@@ -259,6 +271,9 @@ def _follow_up(state, widget, view, kind, views_by_id):
         return None
     if (dismiss_action(label, resource) or dismiss_action(name, resource)
             or dismiss_action(widget.text, resource)):
+        return None
+    if (_is_placeholder_control(name, normalized_label)
+            or _is_placeholder_control(name, _control_name(widget.text))):
         return None
     if normalized_label in _GENERIC_NAMES or not any(char.isalpha() for char in normalized_label):
         label = ''

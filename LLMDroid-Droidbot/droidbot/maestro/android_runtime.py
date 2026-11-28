@@ -256,8 +256,17 @@ class AndroidRuntime:
                     and not summaries[c.candidate_id]['scroll_only']
                     and (summaries[c.candidate_id]['coverage_score'] > 0
                          or summaries[c.candidate_id]['first_entry']
+                         or summaries[c.candidate_id]['unreached_navigation']
                          or summaries[c.candidate_id]['low_visit_cluster'])
                 )
+                high_impact = tuple(
+                    c for c in candidates
+                    if (summaries[c.candidate_id]['coverage_score'] > 0
+                        or summaries[c.candidate_id]['first_entry']
+                        or summaries[c.candidate_id]['unreached_navigation'])
+                )
+                if high_impact:
+                    candidates = high_impact
                 if not candidates:
                     self.write('Planner', 'window_chain_skipped', reason='no_eligible_chain_candidates')
                     return None

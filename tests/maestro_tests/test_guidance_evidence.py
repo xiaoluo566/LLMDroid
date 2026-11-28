@@ -574,6 +574,29 @@ def test_follow_up_excludes_dismiss_and_negative_controls():
     assert [(a.kind, a.label) for a in evidence.follow_up_actions] == [(ActionKind.CLICK, 'Create note')]
 
 
+@pytest.mark.parametrize('name,label', [
+    ('empty_view', '该时期无统计数据'),
+    ('empty_view', 'No data'),
+    ('placeholder_text', 'Nothing to show'),
+    ('empty_state', 'Summary'),
+    ('results_panel', 'Nothing to show'),
+], ids=['empty-zh', 'empty-en', 'placeholder', 'resource-only', 'label-only'])
+def test_destination_actions_exclude_clickable_placeholders(name, label):
+    from maestro.guidance_evidence import _destination_actions
+
+    placeholder = event(name)
+    placeholder.view.update(resource_id=f'example.app:id/{name}', text=label)
+    business = event('configure_statistics')
+    business.view.update(resource_id='example.app:id/configure_statistics', text='Configure statistics')
+    destination = state('statistics', 'statistics', [placeholder, business], app='example.app')
+
+    _, actions = _destination_actions(destination, set())
+
+    assert [(action.kind, action.resource_id, action.label) for action in actions.values()] == [
+        (ActionKind.CLICK, 'example.app:id/configure_statistics', 'Configure statistics'),
+    ]
+
+
 def test_shortlist_promotes_best_unreached_navigation_first_only_when_stagnant():
     from maestro.guidance_evidence import guidance_shortlist
 
