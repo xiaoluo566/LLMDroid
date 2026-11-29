@@ -444,6 +444,19 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 3. **引导重试阶段 `choose_guidance` 当前页直达强约束（`goal_selection.py`、`android_runtime.py`）**
    - `ModelGoalSelector.choose_guidance(..., prefer_current_page: bool = False)` 在 `prefer_current_page=True`（由 `android_runtime._choose_guidance` 于 `retry=True` 传入）时，在请求载荷附加 `'prefer_current_page': True` 并在 `instruction` 中强制要求：当候选中存在 `current_page` 为真（`route_actions` 为 0）且非 `dismiss_action`、非 `scroll_only` 的可执行入口时，必须优先选择该当前页直达入口，规避再次重放远程历史路径失败。
 
+### Phase 4.2 增补契约：瞬态空无障碍树重采样修复与只读无观测动作防误停（`guidance_follow_up.py`、`android_runtime.py`）
+
+针对 Fing 第二轮诊断（`fing-diagnostic-20261129T171958Z`）暴露的“点击相机/WebView 等瞬态页面触发 `RUNTIME_NO_GUI_OBSERVATION`（`event_log.to_state is None`），导致原生 `EventLog.save2dir()` 将 `events/event_<tag>.json` 截断为 0 字节、且只读 `follow_up` 单击触发 `uncertain_write=True` 提前中止余下 ~42 分钟 1 小时实验”的问题，严格限定在 §3.2 增补两项通用契约：
+
+1. **瞬态 `to_state=None` 有界重采样与原生 `EventLog` 修复（`android_runtime.py`）**
+   - 定义 `MAX_TO_STATE_RECAPTURES = 2` 与默认 `TO_STATE_RECAPTURE_DELAY_SECONDS = 0.5`（实例属性 `_to_state_recapture_delay` 便于测试覆写）。当 `event_log is not None`、`event_log.dispatched` 为真且 `event_log.to_state is None` 时，若 `event_log.device` 提供可调用 `get_current_state`，执行至多 `MAX_TO_STATE_RECAPTURES` 次只读重采样（每次尝试前按 `_to_state_recapture_delay > 0` 等待；异常捕获不外抛以免触发 `execution callback failed`）。
+   - 一旦重采样得到非空 `fresh` 状态，回填 `event_log.to_state = fresh`，按需调用 `event_log.save2dir()` 与 `event_log.save_views()` 修复先前因 `to_state=None` 截断为空的 `events/event_<tag>.json`，并写入 `InputManager: to_state_recaptured`（`action_id`、`attempt`、`state_id`）审计事件，随后按常规 `OBSERVED` / 外部 Activity 核验流程继续。
+
+2. **持久 `to_state=None` 下只读动作与写入/提交动作的分级停轮保护（`guidance_follow_up.py`、`android_runtime.py`）**
+   - 在 `guidance_follow_up.py` 导出 `is_commit_control(widget, label='')`（复用 `_COMMIT_CONTROL` 与 `_control_name` 规则），并由 `live_click_identity` 直接复用。
+   - 当重采样后 `device_state` 仍为 `None`（`record.execution_status == 'EXECUTION_UNKNOWN'`）时：若处于 `self._active_follow_up is not None`，**或**处于紧凑引导模式（`self._guidance_budget is not None`）下的纯只读非提交动作（`action.kind not in {ActionKind.TEXT, ActionKind.ENTER}`，无 `creation_progress` / `reactive_form_progress` / `_reactive_form_parent_goal_id`，`state.subgoals` 不含 `text:` / `generate:`，且 `self.before` 上目标控件存在、非 `editable`、不命中 `_is_submit_control` 与 `is_commit_control`），则保持 `execution_record` 为诚实的 `EXECUTION_UNKNOWN`，照常记入已尝试集合或标注簇函数已试，并以 `'UNKNOWN'`（`'Post-action UI observation unavailable after read-only action'`）正常收尾当前 `follow_up` 或主目标，**不置 `self.uncertain_write = True`**，交由原生策略 `Current State is None -> sleep(5) + BACK` 恢复界面后继续探索或窗口续链。
+   - 反之，凡属 `event_log is None`、`device_state is not None` 但原生 `EventLog` 缺失/不匹配或无有效 `foreground_activity`、非紧凑独立模式，或任何文本输入/回车/创建/反应式表单/提交/删除/清空/重置类控件动作，仍严格置 `self.uncertain_write = True` 触发停轮保护。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

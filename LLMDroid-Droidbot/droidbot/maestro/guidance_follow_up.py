@@ -27,6 +27,13 @@ class GuidanceFollowUp:
 MAX_FOLLOW_UP_STEPS = 3
 
 
+def is_commit_control(widget, label=''):
+    """Return True when a clickable control looks like a state-mutating commit action."""
+    resource_name = (widget.resource_id or '').partition(':id/')[2]
+    return any(_COMMIT_CONTROL.match(_control_name(value))
+               for value in (widget.text, resource_name, label) if value)
+
+
 def live_click_identity(state, page, action):
     if state is None or page.state_id != state.state_str or action.kind != ActionKind.CLICK:
         return None
@@ -40,8 +47,7 @@ def live_click_identity(state, page, action):
     if (widget.resource_id != (action.resource_id or None) or widget.input_occluded
             or widget.selected or widget.checked or not widget.supports(ActionKind.CLICK)):
         return None
-    resource_name = (action.resource_id or '').partition(':id/')[2]
-    if any(_COMMIT_CONTROL.match(_control_name(value)) for value in (widget.text, resource_name, action.label)):
+    if is_commit_control(widget, action.label):
         return None
     views_by_id = {view['temp_id']: view for view in state.views if type(view.get('temp_id')) is int}
     live = _unique_family_action(state, page, views_by_id)

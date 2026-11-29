@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import networkx as nx
 import pytest
@@ -597,6 +598,64 @@ class TestGuidanceFollowUp:
         assert completed['status'] == 'UNKNOWN'
         assert self.runtime.uncertain_write is callback_missing
         assert self.runtime.prepare(destination) is None
+
+    def test_follow_up_persistent_missing_to_state_keeps_parent_pass_and_allows_window_chain(self, monkeypatch):
+        self.runtime._to_state_recapture_delay = 0.0
+        parent = self.select(monkeypatch)
+        assert self.runtime._guidance_budget is not None
+        destination = self.destination('actual', fixture.view('filter', 'Filter'))
+        self.report(parent, self.origin, destination, 'parent')
+        child = self.runtime.prepare(destination)
+        assert child is not None and self.runtime.preflight(child, destination)
+        device = SimpleNamespace(get_current_state=Mock(return_value=None))
+
+        self.runtime.on_event_result(child, SimpleNamespace(
+            from_state=destination, to_state=None, dispatched=True, tag='child_missing', device=device,
+        ))
+
+        assert [row['status'] for row in self.records('goal_finished')] == ['PASS']
+        assert self.records('execution_record')[-1]['record']['execution_status'] == 'EXECUTION_UNKNOWN'
+        assert device.get_current_state.call_count == 2
+        completed, = self.records('follow_up_finished')
+        assert (completed['status'], completed['reason']) == (
+            'UNKNOWN', 'Post-action UI observation unavailable after read-only action',
+        )
+        assert self.runtime.uncertain_write is False
+        assert self.runtime.prepare(destination) is None
+        assert self.runtime.claim_window_chain() is True
+
+    def test_follow_up_transient_missing_to_state_recaptures_and_repairs_event_log(self, monkeypatch):
+        self.runtime._to_state_recapture_delay = 0.0
+        parent = self.select(monkeypatch)
+        destination = self.destination('actual', fixture.view('filter', 'Filter'))
+        self.report(parent, self.origin, destination, 'parent')
+        event_path = self.case.output / 'events' / 'event_child.json'
+        event_path.write_text('', encoding='utf-8')
+        child = self.runtime.prepare(destination)
+        assert child is not None and self.runtime.preflight(child, destination)
+        open_filter = self.destination('open_filter', fixture.view('confirm', 'Apply filter'))
+        device = SimpleNamespace(get_current_state=Mock(side_effect=[None, open_filter]))
+        event_log = SimpleNamespace(
+            from_state=destination, to_state=None, dispatched=True, tag='child', device=device,
+        )
+        event_log.save2dir = lambda: event_path.write_text(json.dumps({
+            'start_state': destination.state_str, 'stop_state': event_log.to_state.state_str,
+        }), encoding='utf-8')
+        event_log.save_views = Mock()
+
+        self.runtime.on_event_result(child, event_log)
+
+        recaptured = self.records('to_state_recaptured')
+        assert [(row['attempt'], row['state_id']) for row in recaptured] == [(2, open_filter.state_str)]
+        assert device.get_current_state.call_count == 2
+        execution = self.records('execution_record')[-1]
+        assert (execution['record']['execution_status'], execution['evidence_ref']) == (
+            'OBSERVED', 'events/event_child.json',
+        )
+        completed, = self.records('follow_up_finished')
+        assert completed['status'] == 'PASS'
+        event_log.save_views.assert_called_once()
+        assert self.runtime.uncertain_write is False
 
     def test_follow_up_external_activity_keeps_parent_pass_and_does_not_trip_uncertain_write(self, monkeypatch):
         parent = self.select(monkeypatch)

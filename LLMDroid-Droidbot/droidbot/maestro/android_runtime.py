@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import shutil
+import time
 from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
@@ -24,8 +25,8 @@ from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, _is_timeou
 from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, cluster_state_counts, dismiss_action, guidance_shortlist,
                                live_navigation_controls, live_navigation_matches, post_restart_unreachable_states,
                                read_guidance_evidence, stale_ephemeral_anchor, stagnant_clusters, verification_key)
-from .guidance_follow_up import (MAX_FOLLOW_UP_STEPS, GuidanceFollowUp, live_click_identity,
-                                 live_follow_up_actions, previously_attempted)
+from .guidance_follow_up import (MAX_FOLLOW_UP_STEPS, GuidanceFollowUp, is_commit_control,
+                                 live_click_identity, live_follow_up_actions, previously_attempted)
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
                           evaluate_goal, apply_goal_assessment)
 from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
@@ -41,10 +42,13 @@ from .session import create_goal_state
 
 
 MAX_WINDOW_GOALS = 3
+MAX_TO_STATE_RECAPTURES = 2
+TO_STATE_RECAPTURE_DELAY_SECONDS = 0.5
 from .trace import JsonlTrace
 
 
 _HISTORICAL_NAVIGATION_NOOP = 'historical_anchor_already_selected'
+_READONLY_MISSING_TO_STATE_REASON = 'Post-action UI observation unavailable after read-only action'
 
 
 def observed_record(action_id, before, event_log, after):
@@ -152,6 +156,7 @@ class AndroidRuntime:
         self._window_goals_completed = 0
         self._window_chain_pending = False
         self._window_last_goal_passed = False
+        self._to_state_recapture_delay = TO_STATE_RECAPTURE_DELAY_SECONDS
         self.arrival_bridge_planner = ArrivalBridgePlanner(TracedBackend(backend, self))
         self.selector = ModelGoalSelector(
             TracedBackend(backend, self), selection_hint=(
@@ -968,6 +973,60 @@ class AndroidRuntime:
         except Exception as error:
             self._failed_stage('execution callback', error)
 
+    def _recapture_missing_to_state(self, event_log, action):
+        """Retry read-only UI observation when a dispatched action hits a transient blank tree."""
+        device = getattr(event_log, 'device', None)
+        collect = getattr(device, 'get_current_state', None)
+        if not callable(collect):
+            return None
+        for attempt in range(1, MAX_TO_STATE_RECAPTURES + 1):
+            if self._to_state_recapture_delay > 0:
+                time.sleep(self._to_state_recapture_delay)
+            try:
+                fresh = collect()
+            except Exception:
+                continue
+            if fresh is None:
+                continue
+            event_log.to_state = fresh
+            for saver_name in ('save2dir', 'save_views'):
+                saver = getattr(event_log, saver_name, None)
+                if callable(saver):
+                    try:
+                        saver()
+                    except Exception:
+                        pass
+            self.write('InputManager', 'to_state_recaptured', action_id=action.action_id,
+                       attempt=attempt, state_id=getattr(fresh, 'state_str', None))
+            return fresh
+        return None
+
+    def _is_recoverable_missing_to_state(self, action, device_state):
+        """Allow safe recovery only for read-only non-commit clicks whose post-state remained None."""
+        if device_state is not None:
+            return False
+        if self._active_follow_up is not None:
+            return True
+        if self._guidance_budget is None or self.state is None or self.before is None:
+            return False
+        if action.kind in {ActionKind.TEXT, ActionKind.ENTER}:
+            return False
+        if (self.creation_progress is not None or self.reactive_form_progress is not None
+                or self._reactive_form_parent_goal_id is not None):
+            return False
+        if any(step.startswith(('text:', 'generate:')) for step in self.state.subgoals):
+            return False
+        try:
+            widget = self.before.find_widget(action.widget_id)
+        except KeyError:
+            return False
+        if (widget.widget_type in {'input', 'editable', 'text'}
+                or widget.supports(ActionKind.TEXT)
+                or _is_submit_control(widget)
+                or is_commit_control(widget)):
+            return False
+        return True
+
     def _on_event_result(self, event, event_log):
         if self.pending is None or event is not self.pending[0]:
             return
@@ -978,6 +1037,8 @@ class AndroidRuntime:
             self.finish('UNKNOWN', 'InputManager interrupted; dispatch outcome uncertain')
             return
         device_state = event_log.to_state
+        if event_log.dispatched and device_state is None:
+            device_state = self._recapture_missing_to_state(event_log, action)
         self.version += 1
         page = (snapshot_from_device(self.run_id, self.version, device_state)
                 if event_log.dispatched and self._belongs(device_state) else None)
@@ -993,7 +1054,11 @@ class AndroidRuntime:
                             else self.version if (external_observed and evidence) else None)
         record = observed_record(action.action_id, action.source_state_version, event_log,
                                  observed_version)
-        if record.execution_status == 'EXECUTION_UNKNOWN':
+        recoverable_missing = (
+            record.execution_status == 'EXECUTION_UNKNOWN'
+            and self._is_recoverable_missing_to_state(action, device_state)
+        )
+        if record.execution_status == 'EXECUTION_UNKNOWN' and not recoverable_missing:
             self.uncertain_write = True
         self.state = self.state.apply_execution(record)
         self.write('InputManager', 'execution_record', record=asdict(record), evidence_ref=evidence)
@@ -1018,6 +1083,8 @@ class AndroidRuntime:
             if external_observed and evidence:
                 self.finish('UNKNOWN', 'Foreground activity moved outside the tested app',
                             evidence_ref=evidence)
+            elif recoverable_missing:
+                self.finish('UNKNOWN', _READONLY_MISSING_TO_STATE_REASON)
             else:
                 self.finish('UNKNOWN', record.execution_status if not page else 'EventLog is missing')
             return

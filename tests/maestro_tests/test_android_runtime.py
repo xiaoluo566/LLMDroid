@@ -2,6 +2,7 @@ import sys
 import json
 import os
 import unittest
+from dataclasses import replace
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'LLMDroid-Droidbot'
 from maestro.android_runtime import AndroidRuntime, observed_record, verified_event_ref
 from maestro.android_bridge import snapshot_from_device
 from maestro.decision_backend import FakeDecisionBackend
-from maestro.schemas import GoalSpec, ActionProposal, ActionKind
+from maestro.schemas import GoalSpec, ActionProposal, ActionKind, Budget
 from maestro.session import create_goal_state
 from maestro.schemas import ExecutionRecord
 from maestro.planner import FixedGoalPlanner
@@ -244,6 +245,73 @@ class AndroidRuntimeTest(unittest.TestCase):
                 encoding='utf-8').splitlines()]
             exec_row = next(row for row in trace if row['event'] == 'execution_record')
             self.assertEqual(exec_row['record']['execution_status'], 'EXECUTION_UNKNOWN')
+
+    def test_compact_readonly_click_with_missing_to_state_recovers_without_uncertain_write(self):
+        with TemporaryDirectory() as folder:
+            before = self.page('before', '')
+            before.views[0].update(resource_id='example.app:id/hidden_camera', text='Hidden camera',
+                                   **{'class': 'android.view.ViewGroup', 'editable': False, 'clickable': True})
+            runtime, event = self.pending_compact_action(
+                folder, before, 'a', ActionKind.CLICK, 'detect hidden camera',
+            )
+            cluster = SimpleNamespace(get_id=lambda: 1, update_tested_function=Mock())
+            runtime.utg = SimpleNamespace(clusters=(cluster,))
+            device = SimpleNamespace(get_current_state=Mock(return_value=None))
+
+            runtime.on_event_result(event, SimpleNamespace(
+                from_state=before, to_state=None, dispatched=True, tag='missing', device=device,
+            ))
+
+            trace = [json.loads(line) for line in (Path(folder) / 'maestro-trace.jsonl').read_text(
+                encoding='utf-8').splitlines()]
+            execution, = [row for row in trace if row['event'] == 'execution_record']
+            self.assertEqual(execution['record']['execution_status'], 'EXECUTION_UNKNOWN')
+            self.assertEqual(device.get_current_state.call_count, 2)
+            self.assertFalse(runtime.uncertain_write)
+            finished, = [row for row in trace if row['event'] == 'goal_finished']
+            self.assertEqual(finished['status'], 'UNKNOWN')
+            self.assertEqual(finished['reason'], 'Post-action UI observation unavailable after read-only action')
+            cluster.update_tested_function.assert_called_once_with('detect hidden camera')
+
+    def test_compact_commit_or_text_with_missing_to_state_still_sets_uncertain_write(self):
+        field = self.page('editor', '')
+        submit = self.page('form', '')
+        submit.views[0].update(resource_id='example.app:id/save', text='Save',
+                               **{'class': 'android.widget.Button', 'editable': False, 'clickable': True})
+        recapture_counts = {}
+        for before, action_id, kind, function, value in (
+            (field, 'a1', ActionKind.TEXT, 'enter name', 'entry'),
+            (submit, 'a2', ActionKind.CLICK, 'save entry', None),
+        ):
+            with self.subTest(kind=kind), TemporaryDirectory() as folder:
+                runtime, event = self.pending_compact_action(folder, before, action_id, kind, function, value)
+                device = SimpleNamespace(get_current_state=Mock(return_value=None))
+
+                runtime.on_event_result(event, SimpleNamespace(
+                    from_state=before, to_state=None, dispatched=True, tag='missing', device=device,
+                ))
+
+                self.assertTrue(runtime.uncertain_write)
+                recapture_counts[kind] = device.get_current_state.call_count
+
+        self.assertEqual(recapture_counts, {ActionKind.TEXT: 2, ActionKind.CLICK: 2})
+
+    def pending_compact_action(self, folder, before, action_id, kind, function, value=None):
+        runtime = AndroidRuntime(SimpleNamespace(output_dir=folder, package_name='example.app'),
+                                 FakeDecisionBackend())
+        runtime._guidance_budget = Budget()
+        runtime._to_state_recapture_delay = 0.0
+        runtime.before = snapshot_from_device(runtime.run_id, 0, before)
+        widget, = runtime.before.widgets
+        subgoal = f'click:{widget.widget_id}' if kind == ActionKind.CLICK else f'text:{widget.widget_id}={value}'
+        goal = GoalSpec('g', function, (subgoal,))
+        state = create_goal_state(runtime.run_id, goal, runtime.before.state_version, runtime._guidance_budget)
+        state = replace(state, goal_source=(('cluster', '1'), ('function', function)))
+        action = ActionProposal(action_id, kind, widget.widget_id, 0, value=value)
+        runtime.state = state.with_plan(FixedGoalPlanner().plan(state, runtime.before)).with_pending_action(action)
+        event = object()
+        runtime.pending = (event, action, propose_rule(action, runtime.state, runtime.before))
+        return runtime, event
 
     @staticmethod
     def page(fingerprint, value):
