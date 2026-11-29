@@ -893,3 +893,48 @@ def test_shortlist_isolates_downweighted_zero_score_candidates_when_business_is_
     assert [item.candidate_id for item, _ in filtered] == ['business', 'dismiss']
     capped = guidance_shortlist((dismiss, failed, business, extra), summaries, limit=2)
     assert [item.candidate_id for item, _ in capped] == ['business', 'extra']
+
+
+def test_post_restart_unreachable_states_isolates_one_way_cold_start_prefix():
+    from maestro.guidance_evidence import post_restart_unreachable_states
+
+    launcher = state('s0', 'launcher', (), app='launcher')
+    onboard1 = state('s1', 'onboarding-start', ())
+    onboard2 = state('s2', 'onboarding-setup', ())
+    main_a = state('s3', 'main', ())
+    details = state('s4', 'details', ())
+    main_b = state('s5', 'main', ())
+    graph = nx.DiGraph()
+    graph.add_nodes_from((page.state_str, {'state': page}) for page in
+                         (launcher, onboard1, onboard2, main_a, details, main_b))
+    graph.add_edges_from(zip(('s0', 's1', 's2', 's3'), ('s1', 's2', 's3', 's4')))
+
+    def cluster(index, *members):
+        return SimpleNamespace(get_id=lambda: index, get_states=lambda: members)
+
+    clusters = (cluster(1, onboard1), cluster(2, onboard2), cluster(3, main_a, main_b),
+                cluster(4, details))
+    utg = SimpleNamespace(G=graph, clusters=clusters)
+    landings = frozenset({main_b.state_str})
+
+    assert post_restart_unreachable_states(utg, landings, 'app', utg.clusters) == frozenset({
+        onboard1.state_str, onboard2.state_str,
+    })
+
+    graph.add_edge(main_a.state_str, onboard2.state_str)
+    assert post_restart_unreachable_states(utg, landings, 'app', utg.clusters) == frozenset({
+        onboard1.state_str,
+    })
+
+    utg.clusters = (*clusters[:2], cluster(3, main_a), clusters[3], cluster(5, main_b))
+    assert post_restart_unreachable_states(utg, landings, 'app', utg.clusters) == frozenset()
+
+
+def test_dismiss_action_covers_compound_skip_or_consider_later_phrases():
+    from maestro.guidance_evidence import dismiss_action
+
+    assert [phrase for phrase in ('skip forward', 'skip track', 'skip to next chapter')
+            if dismiss_action(phrase, None)] == []
+    assert [phrase for phrase in ('skip or consider account creation later', 'skip for now',
+                                  'skip this step', 'skip account setup', 'consider signing up later')
+            if not dismiss_action(phrase, None)] == []

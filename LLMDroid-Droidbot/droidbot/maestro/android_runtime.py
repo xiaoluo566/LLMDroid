@@ -22,7 +22,7 @@ from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, _is_timeou
                              candidate_is_already_satisfied, deduplicate_candidates,
                              is_navigation_function, navigation_action_key, step_binding)
 from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, cluster_state_counts, dismiss_action, guidance_shortlist,
-                               live_navigation_controls, live_navigation_matches,
+                               live_navigation_controls, live_navigation_matches, post_restart_unreachable_states,
                                read_guidance_evidence, stale_ephemeral_anchor, stagnant_clusters, verification_key)
 from .guidance_follow_up import (MAX_FOLLOW_UP_STEPS, GuidanceFollowUp, live_click_identity,
                                  live_follow_up_actions, previously_attempted)
@@ -135,6 +135,7 @@ class AndroidRuntime:
         self._failed_guidance_routes = frozenset()
         self._recent_failed_guidance_routes = frozenset()
         self._route_failed_clusters = {}
+        self._restart_landing_states = set()
         self._verified_functions = frozenset()
         self._verified_entities = set()
         self._planned_form_passed = False
@@ -329,7 +330,7 @@ class AndroidRuntime:
             self.canary_finished = self.canary
             return None
         if compact:
-            return self._choose_guidance(summaries, evidence, chain=chain)
+            return self._choose_guidance(summaries, evidence, chain=chain, prefer_current_page=bool(retry))
         selector = self.selector
         if self.canary and getattr(utg, 'last_state', None) is not None:
             selector = ModelGoalSelector(self.selector.backend, selection_hint=(
@@ -388,6 +389,9 @@ class AndroidRuntime:
         all_clusters = clusters if clusters is not None else getattr(self.utg, 'clusters', ())
         sources_by_id = {source.candidate_id: source for source in sources}
         cluster_counts = cluster_state_counts(self.utg, clusters)
+        unreachable_states = post_restart_unreachable_states(
+            self.utg, self._restart_landing_states, self.app.package_name, clusters=all_clusters,
+        )
         summaries, ranked, rejected = {}, [], []
         try:
             controls = live_navigation_controls(current, page)
@@ -417,9 +421,13 @@ class AndroidRuntime:
             verified = verification_key(candidate) in self._verified_functions
             recent_route_failure = not present and key in self._recent_failed_guidance_routes
             failed_cluster_count = self._route_failed_clusters.get(candidate.target_cluster_id)
+            source = sources_by_id.get(candidate.candidate_id)
+            source_state_str = getattr(getattr(source, 'state', None), 'state_str', None)
+            unreachable_after_restart = bool(not present and source_state_str and source_state_str in unreachable_states)
             route_failed_cluster = bool(
-                not present and failed_cluster_count is not None
-                and cluster_counts.get(candidate.target_cluster_id, 0) <= failed_cluster_count
+                unreachable_after_restart
+                or (not present and failed_cluster_count is not None
+                    and cluster_counts.get(candidate.target_cluster_id, 0) <= failed_cluster_count)
             )
             is_dismiss = dismiss_action(candidate.function, anchor.resource_id)
             deprioritized = verified or recent_route_failure or route_failed_cluster
@@ -503,14 +511,16 @@ class AndroidRuntime:
             ranked.append((-score, priority, cost, rank, candidate))
         return tuple(candidate for _, _, _, _, candidate in sorted(ranked)), summaries, rejected
 
-    def _choose_guidance(self, summaries, evidence, *, chain=False):
+    def _choose_guidance(self, summaries, evidence, *, chain=False, prefer_current_page=False):
         choice = self.selector.choose_guidance(self.run_id, summaries, self._guidance_budget,
-                                               f'{self.run_id}:{uuid4().hex}')
+                                               f'{self.run_id}:{uuid4().hex}',
+                                               prefer_current_page=prefer_current_page)
         if choice.candidate is None and choice.timed_out and choice.budget.model_calls_left > 0:
             self.write('Planner', 'guidance_choice_timeout_retry', reason=choice.error,
                        request_id=choice.request_id)
             choice = self.selector.choose_guidance(self.run_id, summaries, choice.budget,
-                                                   f'{self.run_id}:{uuid4().hex}')
+                                                   f'{self.run_id}:{uuid4().hex}',
+                                                   prefer_current_page=prefer_current_page)
         if choice.candidate is None:
             retryable = choice.budget != self._guidance_budget
             self._guidance_budget = choice.budget
@@ -661,6 +671,10 @@ class AndroidRuntime:
                             self._route_failed_clusters.get(self.candidate.target_cluster_id, 0),
                             known_count,
                         )
+                    landing = getattr(self.utg, 'last_state', None)
+                    landing_str = getattr(landing, 'state_str', None)
+                    if self._belongs(landing) and isinstance(landing_str, str) and landing_str:
+                        self._restart_landing_states.add(landing_str)
                 self._guidance_retry_reason = reason
         self.finish('BLOCKED', reason, mark_attempted=False)
 

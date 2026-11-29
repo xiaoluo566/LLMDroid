@@ -1047,3 +1047,123 @@ class TestCompactGuidance:
         assert second_back['coverage_score'] == 0
         assert second_back['first_entry'] is False
         assert second_back['unreached_navigation'] is False
+
+    def test_post_restart_unreachable_prefix_prunes_sibling_onboarding_clusters_in_retry_and_later_windows(self):
+        import networkx as nx
+
+        from .test_guidance_follow_up_runtime import native_page
+        from maestro.android_bridge import GuidanceSource
+
+        launcher = native_page('s0', 'launcher', index=0)
+        launcher.foreground_activity = 'launcher/.Home'
+        onboard1 = native_page('s1', 'intro', fixture.view('intro', 'Introduction'), index=1)
+        onboard2 = native_page('s2', 'setup', fixture.view('setup', 'Network setup'),
+                               fixture.view('setup_help', 'Setup help'), index=2)
+        main_a = native_page('s3', 'main', fixture.view('details', 'Details'),
+                             fixture.view('reports', 'Reports'), index=3)
+        details = native_page('s4', 'details', index=4)
+        main_b = native_page('s5', 'main', fixture.view('live_tab', 'Tools'), index=5)
+        first = self.case.candidate(onboard1, 'onboard1', 'open introduction', cluster='1')
+        sibling = self.case.candidate(onboard2, 'onboard2', 'open network setup', cluster='2')
+        live_tab = self.case.candidate(main_b, 'live_tab', 'open tools', cluster='3')
+        sources = tuple(GuidanceSource(candidate.candidate_id, page, page.views[0]['widget'])
+                        for candidate, page in ((first, onboard1), (sibling, onboard2), (live_tab, main_b)))
+
+        def cluster(index, *members):
+            return SimpleNamespace(get_id=lambda: index, get_states=lambda: members)
+
+        utg = self.utg
+        utg.clusters = (cluster(1, onboard1), cluster(2, onboard2), cluster(3, main_a, main_b), cluster(4, details))
+        utg.G = nx.DiGraph()
+        utg.G.add_nodes_from((page.state_str, {'state': page}) for page in
+                             (launcher, onboard1, onboard2, main_a, details, main_b))
+        utg.G.add_edge(launcher.state_str, onboard1.state_str)
+        utg.transitions = []
+        for before, after in ((onboard1, onboard2), (onboard2, main_a), (main_a, details)):
+            event = before.get_possible_input()[0]
+            utg.G.add_edge(before.state_str, after.state_str,
+                           events={event.get_event_str(before): {'event': event}})
+            utg.transitions.append((before, event, after))
+        utg.is_event_explored = lambda *_: False
+        utg.first_state = utg.last_state = launcher
+
+        def cold_start_costs():
+            lengths = nx.single_source_shortest_path_length(utg.G, utg.first_state.state_str)
+            return {utg.G.nodes[node]['state'].get_id(): distance + 1 for node, distance in lengths.items()}
+
+        utg.maestro_route_costs = cold_start_costs
+        rankings = []
+        rank_guidance = self.runtime._rank_guidance
+
+        def record_rankings(*args, **kwargs):
+            ranked = rank_guidance(*args, **kwargs)
+            rankings.append(ranked[1])
+            return ranked
+
+        def shortlist():
+            request = self.backend.requests[-1]
+            assert request.role == 'goal_selection'
+            return [entry['candidate_id'] for entry in request.payload['candidates']]
+
+        with patch.object(self.runtime, '_rank_guidance', side_effect=record_rankings):
+            self.backend.responses['goal_selection'] = {'candidate_id': first.candidate_id}
+            assert self.select((first, sibling), launcher, sources=sources) == first
+            initial = rankings[-1][sibling.candidate_id]
+            assert initial['route_failed_cluster'] is False
+            assert initial['coverage_score'] > 0
+            assert initial['follow_up_actions']
+
+            utg.last_state = main_b
+            self.runtime.block_navigation('utg_paths_exhausted')
+            assert self.runtime.claim_guidance_retry() is True
+            assert sibling.target_cluster_id not in self.runtime._route_failed_clusters
+
+            for retry in (True, False):
+                self.backend.responses['goal_selection'] = {'candidate_id': live_tab.candidate_id}
+                assert self.select((sibling, live_tab), main_b, retry=retry, sources=sources) == live_tab
+                sibling_summary = rankings[-1][sibling.candidate_id]
+                assert sibling_summary['route_failed_cluster'] is True
+                assert (sibling_summary['coverage_score'], sibling_summary['exploration_priority'],
+                        sibling_summary['low_visit_cluster']) == (0, 5, False)
+                assert shortlist() == [live_tab.candidate_id]
+                self.runtime.finish('UNKNOWN', 'test window ended', mark_attempted=False)
+
+            utg.G.add_edge(main_a.state_str, onboard2.state_str)
+            self.backend.responses['goal_selection'] = {'candidate_id': sibling.candidate_id}
+            assert self.select((sibling, live_tab), main_b, sources=sources) == sibling
+            recovered = rankings[-1][sibling.candidate_id]
+            assert recovered['route_failed_cluster'] is False
+            assert recovered['coverage_score'] > 0
+            assert sibling.candidate_id in shortlist()
+
+    def test_retry_passes_prefer_current_page_constraint_to_selector(self):
+        import re
+
+        failed, _ = self.candidate(2, 'archive', 'open archive', fingerprint='archive')
+        live_tab, live = self.candidate(1, 'live_tab', 'navigate to Tools', fingerprint='main')
+        remote, _ = self.candidate(3, 'reports', 'open reports', fingerprint='reports')
+        self.utg.last_state = live
+        self.utg.maestro_route_costs = lambda: {2: 1, 3: 5}
+        self.backend.responses['goal_selection'] = {'candidate_id': failed.candidate_id}
+        assert self.select((failed, live_tab, remote), live) == failed
+        first, = self.backend.requests
+        assert first.role == 'goal_selection'
+        assert first.payload.get('prefer_current_page') is not True
+
+        self.runtime.block_navigation('utg_paths_exhausted')
+        assert self.runtime.claim_guidance_retry() is True
+        self.backend.responses['goal_selection'] = {'candidate_id': live_tab.candidate_id}
+        assert self.select((failed, live_tab, remote), live, retry=True) == live_tab
+
+        _, retry = self.backend.requests
+        assert retry.role == 'goal_selection'
+        summaries = {entry['candidate_id']: entry for entry in retry.payload['candidates']}
+        assert summaries[live_tab.candidate_id]['current_page'] is True
+        assert summaries[live_tab.candidate_id]['route_actions'] == 0
+        assert summaries[remote.candidate_id]['route_actions'] == 5
+        assert retry.payload.get('prefer_current_page') is True
+        instruction = retry.payload['instruction']
+        assert instruction != first.payload['instruction']
+        assert all(name in instruction for name in ('current_page', 'dismiss_action', 'scroll_only'))
+        assert re.search(r'route_actions\s*(?:==|=|:|为|等于|is)\s*0\b', instruction)
+        assert re.search(r'必须优先|优先选择|must (?:choose|select|prefer)|prioriti[sz]e', instruction, re.I)

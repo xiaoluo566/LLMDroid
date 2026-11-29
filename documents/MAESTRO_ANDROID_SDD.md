@@ -429,6 +429,21 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 7. **`ModelGoalOracle` 响应格式异常单次重试（`android_runtime.py`）**
    - `_request_goal_verdict` 在紧凑引导模式下，当 `self.goal_agent.assess(...)` 抛出 `ResponseFormatError` 且 `self.state.budget.model_calls_left > 0` 时，同样执行单次消费预算重试并写入 `Oracle` 事件 `goal_verdict_format_retry`（与既有的 `goal_verdict_timeout_retry` 对称）。
 
+### Phase 4.1 增补契约：冷启动一次性前缀图可达性剪枝、复合跳过词表补齐与重试当前页直达强约束
+
+针对 Fing 首轮诊断（`fing-diagnostic-20261129T155710Z`）暴露的“首次冷启动单向引导前缀可被从 `first_state` 计算的 `maestro_route_costs` 命中、重启直达主界面后全前缀多簇连续 `utg_paths_exhausted` 停轮”问题，补充三项通用契约：
+
+1. **重启落点图可达性剪枝（`guidance_evidence.py`、`android_runtime.py`）**
+   - 当 `block_navigation('utg_paths_exhausted')` 触发且尚未下发目标动作时，记录 `landing = getattr(self.utg, 'last_state', None)`；若 `self._belongs(landing)` 且 `getattr(landing, 'state_str', None)` 非空，则记入 `self._restart_landing_states: set[str]`。
+   - `guidance_evidence.py` 新增 `post_restart_unreachable_states(utg, restart_landing_states, package_name, clusters=None) -> frozenset[str]`：仅当 `restart_landing_states` 非空且 `isinstance(getattr(utg, 'G', None), nx.DiGraph)`（节点数 `>= 3`）时，在应用内诱导子图 `G_app`（`_package_name(node_state) == package_name`）上取所有重启落点及所属 `StateCluster` 全部应用内状态作为种子集 `seeds`。仅当 `seeds` 在 `G_app` 内至少有 1 条出边时执行多源正向可达遍历，返回 `G_app` 中无法从 `seeds` 到达的所有状态 `state_str` 集合。
+   - 在 `android_runtime._rank_guidance` 中，若候选 `not present` 且其源状态 `source.state.state_str in unreachable_states`，统一标记 `route_failed_cluster = True`（同步使 `deprioritized = True`、`priority = 5`、`coverage_score = 0`、`low_visit_cluster = False`），由 `guidance_shortlist` 隔离并于后续重新打通路径时自动恢复。
+
+2. **复合跳过与延后词表补齐（`guidance_evidence.py`）**
+   - `_DISMISS_ACTION` 将 `skip` 规则扩展至 `skip(?:\s*$|(?:\s+(?:or|and|for\s+now|this(?:\s+step)?|onboarding|tutorial|intro|welcome|sign[\s-]?in|log[\s-]?in|setup|account|registration|profile|verification|permission))\b)`，并新增 `\bconsider\b[^.;]{0,32}\blater\b`，通用拦截 `"skip or consider account creation later"` 等复合延后/跳过引导入口（不误伤 `"skip forward"` / `"skip track"`）。
+
+3. **引导重试阶段 `choose_guidance` 当前页直达强约束（`goal_selection.py`、`android_runtime.py`）**
+   - `ModelGoalSelector.choose_guidance(..., prefer_current_page: bool = False)` 在 `prefer_current_page=True`（由 `android_runtime._choose_guidance` 于 `retry=True` 传入）时，在请求载荷附加 `'prefer_current_page': True` 并在 `instruction` 中强制要求：当候选中存在 `current_page` 为真（`route_actions` 为 0）且非 `dismiss_action`、非 `scroll_only` 的可执行入口时，必须优先选择该当前页直达入口，规避再次重放远程历史路径失败。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

@@ -3,6 +3,8 @@ from dataclasses import dataclass, replace
 from collections import Counter
 import re
 
+import networkx as nx
+
 from .android_arrival import anchor_problem, candidate_origin
 from .android_bridge import (
     _NATIVE_ACTIONS, _ancestor_ids, _declared_actions, _descendant_label, _native_events_by_view,
@@ -32,12 +34,13 @@ _GENERIC_NAMES = {'', 'button', 'control', 'content', 'item', 'label', 'input', 
 _CONTAINER_SUFFIXES = {'container', 'layout', 'view', 'wrapper', 'scrim', 'backdrop', 'scroll', 'header'}
 _DISMISS_ACTION = re.compile(
     r'^(?:(?:cancel|dismiss|close|ignore|decline|defer)\b'
-    r'|skip\s+(?:onboarding|tutorial|intro|welcome|sign[\s-]?in|login|setup)\b'
+    r'|skip(?:\s*$|(?:\s+(?:or|and|for\s+now|this(?:\s+step)?|onboarding|tutorial|intro|welcome|sign[\s-]?in|log[\s-]?in|setup|account|registration|profile|verification|permission))\b)'
     r'|continue\s+without\b|not\s+now\b|(?:maybe|consider\s+it|remind\s+me)\s+later\b'
     r'|i[\'\u2019]?ll\s+think\s+about\s+it\b|stay\s+(?:logged|signed)\s+in\b'
     r'|(?:go|navigate|return|move|back)\s+to\s+previous\b|(?:go|navigate|return|move)\s+back\b'
     r'|navigate\s+up\b'
-    r'|取消|关闭|忽略|拒绝|跳过|稍后再说|暂不|返回上一[级层]?|返回$|转到上一层级)',
+    r'|取消|关闭|忽略|拒绝|跳过|稍后再说|暂不|返回上一[级层]?|返回$|转到上一层级)'
+    r'|\bconsider\b[^.;]{0,32}\blater\b',
     re.I,
 )
 _NEGATIVE_RESOURCE = re.compile(
@@ -480,6 +483,36 @@ def read_guidance_evidence(utg, candidates, sources):
     return {candidate.candidate_id: _candidate_evidence(
                 utg, candidate, by_id[candidate.candidate_id], attempted, text_attempts, history, destinations)
             for candidate in candidates if candidate.candidate_id in by_id}
+
+
+def post_restart_unreachable_states(utg, restart_landing_states, package_name, clusters=None):
+    """Find in-app UTG states unreachable from observed post-restart landing clusters."""
+    graph = getattr(utg, 'G', None)
+    if (not restart_landing_states or not package_name
+            or not isinstance(graph, nx.DiGraph) or len(graph) < 3):
+        return frozenset()
+    app_nodes = {
+        node for node, data in graph.nodes(data=True)
+        if data.get('state') is not None and _package_name(data['state']) == package_name
+    }
+    if not app_nodes:
+        return frozenset()
+    g_app = graph.subgraph(app_nodes)
+    seeds = {state_id for state_id in restart_landing_states if state_id in g_app}
+    for group in (clusters or (), getattr(utg, 'clusters', ()) or ()):
+        for cluster in group:
+            get_states = getattr(cluster, 'get_states', None)
+            if not callable(get_states):
+                continue
+            members = [getattr(state, 'state_str', None) for state in (get_states() or ())]
+            if any(member in restart_landing_states for member in members):
+                seeds.update(member for member in members if member in g_app)
+    if not seeds or not any(g_app.out_degree(seed) > 0 for seed in seeds):
+        return frozenset()
+    reachable = set(seeds)
+    for seed in seeds:
+        reachable.update(nx.descendants(g_app, seed))
+    return frozenset(node for node in app_nodes if node not in reachable)
 
 
 def cluster_state_counts(utg, clusters=None):
