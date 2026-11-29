@@ -41,7 +41,7 @@ from .schemas import (ActionKind, ActionProposal, Budget, DecisionKind, Executio
 from .session import create_goal_state
 
 
-MAX_WINDOW_GOALS = 3
+MAX_WINDOW_GOALS = 2
 MAX_TO_STATE_RECAPTURES = 2
 TO_STATE_RECAPTURE_DELAY_SECONDS = 0.5
 from .trace import JsonlTrace
@@ -269,6 +269,8 @@ class AndroidRuntime:
                     and not summaries[c.candidate_id]['route_failed_cluster']
                     and not summaries[c.candidate_id]['dismiss_action']
                     and not summaries[c.candidate_id]['scroll_only']
+                    and not (summaries[c.candidate_id]['in_stagnant_cluster']
+                             and not is_navigation_function(c.function))
                     and (summaries[c.candidate_id]['coverage_score'] > 0
                          or summaries[c.candidate_id]['first_entry']
                          or summaries[c.candidate_id]['unreached_navigation']
@@ -396,6 +398,7 @@ class AndroidRuntime:
         cluster_counts = cluster_state_counts(self.utg, clusters)
         unreachable_states = post_restart_unreachable_states(
             self.utg, self._restart_landing_states, self.app.package_name, clusters=all_clusters,
+            current_state_str=getattr(current, 'state_str', None) if self._belongs(current) else None,
         )
         summaries, ranked, rejected = {}, [], []
         try:
@@ -605,6 +608,7 @@ class AndroidRuntime:
                 or self._window_chain_pending
                 or not self._window_last_goal_passed
                 or self._window_goals_completed >= MAX_WINDOW_GOALS
+                or self._guidance_retry_used
                 or self._guidance_retry_reason is not None
                 or self._guidance_budget.events_left < 10
                 or self._guidance_budget.model_calls_left < 4):
@@ -1112,9 +1116,11 @@ class AndroidRuntime:
                 if active.step < MAX_FOLLOW_UP_STEPS:
                     previous_resources = {widget.resource_id for widget in prior_page.widgets
                                           if widget.resource_id}
+                    previous_widgets = {widget.widget_id for widget in prior_page.widgets}
                     self._start_follow_up(completed, device_state, page, evidence, (),
                                           parent_goal_id=active.parent_goal_id, step=active.step + 1,
-                                          exclude_resource_ids=previous_resources)
+                                          exclude_resource_ids=previous_resources,
+                                          exclude_widget_ids=previous_widgets)
             return
         if assessment.status == 'UNKNOWN':
             assessment = self._observe_again(action, rule, page, event_log.device, evidence)
@@ -1246,18 +1252,25 @@ class AndroidRuntime:
         anchor_widget = self.candidate.target_widget_id if self.candidate else None
         previous_resources = ({widget.resource_id for widget in self.before.widgets if widget.resource_id}
                               if self.before is not None else set())
+        previous_widgets = ({widget.widget_id for widget in self.before.widgets}
+                            if self.before is not None else set())
         self.finish(verdict.status, verdict.reason)
         if verdict.status == 'PASS' and (navigation or single_revealed_click):
             exclude_resources = (
                 ((anchor,) if anchor else ())
                 if navigation else tuple(previous_resources | ({anchor} if anchor else set()))
             )
+            exclude_widgets = (
+                ((anchor_widget,) if anchor_widget else ())
+                if navigation else tuple(previous_widgets | ({anchor_widget} if anchor_widget else set()))
+            )
             self._start_follow_up(
                 parent, device_state, page, evidence,
                 options if navigation else (),
                 exclude_resource_ids=exclude_resources,
-                exclude_widget_ids=(anchor_widget,) if anchor_widget else (),
+                exclude_widget_ids=exclude_widgets,
                 prefer_new_from_resource_ids=previous_resources if navigation else None,
+                prefer_new_from_widget_ids=previous_widgets if navigation else None,
             )
 
     def _assess_planned_form_submit(self, page, evidence):
@@ -1351,7 +1364,7 @@ class AndroidRuntime:
 
     def _start_follow_up(self, parent, device_state, page, evidence, options, *,
                          parent_goal_id=None, step=1, exclude_resource_ids=(), exclude_widget_ids=(),
-                         prefer_new_from_resource_ids=None):
+                         prefer_new_from_resource_ids=None, prefer_new_from_widget_ids=None):
         parent_goal_id = parent_goal_id or parent.goal_id
         reason = 'follow_up_no_live_untried_click'
         if parent.budget.events_left <= 0:
@@ -1364,6 +1377,7 @@ class AndroidRuntime:
                 exclude_resource_ids=exclude_resource_ids,
                 exclude_widget_ids=exclude_widget_ids,
                 prefer_new_from_resource_ids=prefer_new_from_resource_ids,
+                prefer_new_from_widget_ids=prefer_new_from_widget_ids,
             )
             for option in (*options, *live_options):
                 if option.resource_id in exclude_resource_ids or option.widget_id in exclude_widget_ids:

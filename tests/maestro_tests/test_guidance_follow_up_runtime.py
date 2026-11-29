@@ -459,6 +459,23 @@ class TestGuidanceFollowUp:
 
         assert [action.resource_id for action in actions] == ['app:id/article_details']
 
+    def test_second_follow_up_step_excludes_prior_page_no_resource_tabs_and_clicks_revealed_menu_item(self, monkeypatch):
+        parent = self.select(monkeypatch)
+        bg_tab = dict(fixture.view('ignored', 'Month view'), resource_id=None, bounds=[[10, 10], [80, 50]])
+        fab_expand = dict(fixture.view('fab_expand', 'Expand actions'), bounds=[[100, 100], [180, 180]])
+        fab_act_log = dict(fixture.view('fab_act_log', 'Log activity'), bounds=[[100, 200], [180, 260]])
+        destination = self.destination('schedule', bg_tab, fab_expand)
+        self.report(parent, self.origin, destination, 'parent')
+
+        step1 = self.runtime.prepare(destination)
+        assert step1 is not None and step1.view['resource_id'] == 'app:id/fab_expand'
+        assert self.runtime.preflight(step1, destination)
+
+        expanded = self.destination('schedule-expanded', bg_tab, fab_expand, fab_act_log)
+        self.report(step1, destination, expanded, 'step1')
+        step2 = self.runtime.prepare(expanded)
+        assert step2 is not None and step2.view['resource_id'] == 'app:id/fab_act_log'
+
     def test_historical_option_takes_priority_over_new_live_control(self, monkeypatch):
         parent = self.select(monkeypatch)
         destination = self.destination('actual', fixture.view('add_note', 'Add note'),

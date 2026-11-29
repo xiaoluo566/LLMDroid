@@ -485,7 +485,26 @@ def read_guidance_evidence(utg, candidates, sources):
             for candidate in candidates if candidate.candidate_id in by_id}
 
 
-def post_restart_unreachable_states(utg, restart_landing_states, package_name, clusters=None):
+def _post_cold_start_landings(utg, package_name):
+    starts = []
+    for transition in getattr(utg, 'transitions', ()) or ():
+        if len(transition) < 3:
+            continue
+        _, event, dst = transition[:3]
+        if dst is None or _package_name(dst) != package_name:
+            continue
+        is_start = getattr(event, 'is_start_event', None)
+        intent = getattr(event, 'intent', None)
+        if ((callable(is_start) and is_start())
+                or (isinstance(intent, str) and 'start' in intent and package_name in intent)):
+            dst_str = getattr(dst, 'state_str', None)
+            if dst_str:
+                starts.append(dst_str)
+    return tuple(starts[1:])
+
+
+def post_restart_unreachable_states(utg, restart_landing_states, package_name, clusters=None, *,
+                                    current_state_str=None):
     """Find in-app UTG states unreachable from observed post-restart landing clusters."""
     graph = getattr(utg, 'G', None)
     if (not restart_landing_states or not package_name
@@ -498,14 +517,17 @@ def post_restart_unreachable_states(utg, restart_landing_states, package_name, c
     if not app_nodes:
         return frozenset()
     g_app = graph.subgraph(app_nodes)
-    seeds = {state_id for state_id in restart_landing_states if state_id in g_app}
+    landing_ids = set(restart_landing_states) | set(_post_cold_start_landings(utg, package_name))
+    if current_state_str and current_state_str in g_app:
+        landing_ids.add(current_state_str)
+    seeds = {state_id for state_id in landing_ids if state_id in g_app}
     for group in (clusters or (), getattr(utg, 'clusters', ()) or ()):
         for cluster in group:
             get_states = getattr(cluster, 'get_states', None)
             if not callable(get_states):
                 continue
             members = [getattr(state, 'state_str', None) for state in (get_states() or ())]
-            if any(member in restart_landing_states for member in members):
+            if any(member in landing_ids for member in members):
                 seeds.update(member for member in members if member in g_app)
     if not seeds or not any(g_app.out_degree(seed) > 0 for seed in seeds):
         return frozenset()
@@ -598,6 +620,8 @@ def _shortlist_tier(candidate, summary, *, unreached_first=False, prefer_current
         summary.get('dismiss_action', False),
         not (prefer_current_page and bool(summary.get('current_page', False))
              and not summary.get('dismiss_action', False)),
+        not (not prefer_current_page and (bool(summary.get('container_creation', False))
+                                          or bool(summary.get('open_form_submit', False)))),
         not unreached_first,
         same_cluster_missing and not keep_clickable_in_cluster,
         summary.get('scroll_only', False),

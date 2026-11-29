@@ -413,9 +413,9 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - `guidance_follow_up.live_click_identity` 与 `guidance_evidence._destination_actions`：保留全页唯一 `package:id/...` 控件的原 `_family_action` 匹配通道；同时当可点击控件（属于当前被测应用包，非输入遮挡、非已选中、非家具与消极/提交控件）在当前 `PageSnapshot` 中拥有不带 `-N` 碰撞后缀的唯一 `widget_id` 且具备非空非泛化业务文本（`not label` 且无独立包名全页唯一 ID 的除外）时，允许为其派生带归一化标签的身份签名 `('labeled', activity, structure_str, resource_id or '', view_class, ActionKind.CLICK, normalized_label)`，并在 `previously_attempted` 中同时检查原 `_family_action` 与历史边被点视图（含自文本与子孙文本）对应的标签身份，防止对同一业务列表项重复点击；`_destination_actions` 以 `f"{resource or 'nores'}#{widget.widget_id}"` 区分同 `resource_id` 的不同具名结果项。
    - `MAX_FOLLOW_UP_STEPS` 由 `2` 提升至 `3`，支持“主入口 -> 展开/列表页 -> 子详情 -> 表单闭环”的三级连贯探索。
 
-4. **多目标深层窗口接力（`MAX_WINDOW_GOALS = 3`）、重试成功后允许接力与全重试当前页优先（`android_runtime.py`）**
-   - `MAX_WINDOW_GOALS` 由 `2` 提升至 `3`，允许单次 `low_growth` 窗口在既有安全预算下完成至多 3 个已验证目标（至多 2 次 `window_chain`）。
-   - 用 `self._window_chain_pending: bool` 替换原一次性互斥锁 `_window_chain_used`：在窗口内未调用 `select(..., chain=True)` 消费前禁止重入连领 `claim_window_chain()`；`select(..., chain=True)` 触发时复位 `_window_chain_pending = False`；`claim_window_chain()` 移除 `or self._guidance_retry_used` 限制，仅检查 `self._guidance_budget is not None`、`not self.uncertain_write`、`not self._window_chain_pending`、`self._window_last_goal_passed`、`self._window_goals_completed < MAX_WINDOW_GOALS`、`self._guidance_retry_reason is None` 以及安全预算（`events_left >= 10` 且 `model_calls_left >= 4`）。
+4. **多目标深层窗口接力（`MAX_WINDOW_GOALS = 2`）、可重入等待锁与全重试当前页优先（`android_runtime.py`）**
+   - `MAX_WINDOW_GOALS` 收敛保持为 `2`（经 Phase 4.3 验证，第 3 个接力目标易在 Tab 主页或弹窗簇引发无谓切屏并挤压后续深度探索）。
+   - 用 `self._window_chain_pending: bool` 替换原一次性互斥锁 `_window_chain_used`：在窗口内未调用 `select(..., chain=True)` 消费前禁止重入连领 `claim_window_chain()`；`select(..., chain=True)` 触发时复位 `_window_chain_pending = False`；并在 Phase 4.3 中恢复 `not self._guidance_retry_used` 约束，避免失败重试恢复目的地后立即被二次切走。
    - `android_runtime.select(..., retry=True)` 时统一对 `guidance_shortlist` 传入 `prefer_current_page=True`，不再仅限 `utg_paths_exhausted`（覆盖 `goal_anchor_missing` 与 `selection_failed` 重试）。
 
 5. **短名单主动隔离死簇候选、降权导航型回退与 `dismiss_action` 词表补齐（`guidance_evidence.py`、`android_runtime.py`）**
@@ -457,6 +457,26 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - 当重采样后 `device_state` 仍为 `None`（`record.execution_status == 'EXECUTION_UNKNOWN'`）时：若处于 `self._active_follow_up is not None`，**或**处于紧凑引导模式（`self._guidance_budget is not None`）下的纯只读非提交动作（`action.kind not in {ActionKind.TEXT, ActionKind.ENTER}`，无 `creation_progress` / `reactive_form_progress` / `_reactive_form_parent_goal_id`，`state.subgoals` 不含 `text:` / `generate:`，且 `self.before` 上目标控件存在、非 `editable`、不命中 `_is_submit_control` 与 `is_commit_control`），则保持 `execution_record` 为诚实的 `EXECUTION_UNKNOWN`，照常记入已尝试集合或标注簇函数已试，并以 `'UNKNOWN'`（`'Post-action UI observation unavailable after read-only action'`）正常收尾当前 `follow_up` 或主目标，**不置 `self.uncertain_write = True`**，交由原生策略 `Current State is None -> sleep(5) + BACK` 恢复界面后继续探索或窗口续链。
    - 反之，凡属 `event_log is None`、`device_state is not None` 但原生 `EventLog` 缺失/不匹配或无有效 `foreground_activity`、非紧凑独立模式，或任何文本输入/回车/创建/反应式表单/提交/删除/清空/重置类控件动作，仍严格置 `self.uncertain_write = True` 触发停轮保护。
    - `InputManager: execution_record` 随 `record` 与 `evidence_ref` 显式输出 `uncertain_write: bool`（即 `self.uncertain_write`），使 Trace 消费端与诊断停轮规则（`outputs/timeplanner_stop_rules.py`）能够区分可恢复只读无观测（`EXECUTION_UNKNOWN` 且 `uncertain_write=False`）与真正存在写入/提交/证据风险的未知发送（`EXECUTION_UNKNOWN` 且 `uncertain_write=True`）。
+
+### Phase 4.3 增补契约：后续点击前置控件隔离与唯一 ID 优先、重启可达种子集校准、窗口续链收敛与容器创建优先（`guidance_follow_up.py`、`guidance_evidence.py`、`goal_selection.py`、`android_runtime.py`）
+
+针对 TimePlanner（`timeplanner-phase4-20261129T201410Z`：`3,232` vs 先前 `3,546`）揭示的四类通用机制退化，严格限定在 §3.2 增补四项通用契约：
+
+1. **后续探索新显露/具名资源控件优先与多步前置控件全集隔离（`guidance_follow_up.py`、`android_runtime.py`）**
+   - `live_follow_up_actions` 新增 `prefer_new_from_widget_ids=None` 参数，与 `prefer_new_from_resource_ids` 协同识别前置页面已存在的 `widget_id` / `resource_id` 集合：排序键先将新增显露控件（两者均未命中）置于前面，再排具有非空 `resource_id` 的独立业务控件，避免无 `resource_id` 背景 `TabLayout` 标签因字典序靠前抢占刚展开菜单项（如 `fab_act_log`）。
+   - `_on_event_result` 发起第 2+ 步 `follow_up` 时同步传入 `exclude_widget_ids={widget.widget_id for widget in prior_page.widgets}`，与 `exclude_resource_ids=previous_resources` 一并隔离前置页面已有控件；`_finish_goal` 在 `single_revealed_click` 传入 `exclude_widget_ids` 并在 `navigation` 传入 `prefer_new_from_widget_ids`。
+
+2. **重启落点图可达性种子集校准（`guidance_evidence.py`、`android_runtime.py`）**
+   - 新增 `_post_cold_start_landings(utg, package_name)` 从 `utg.transitions` 中提取第 2 次及之后 `am start`（应用冷启动后重启）进入被测应用的落地状态 `state_str`。
+   - `post_restart_unreachable_states(utg, restart_landing_states, package_name, clusters=None, *, current_state_str=None)` 将 `restart_landing_states` 与 `_post_cold_start_landings(utg, package_name)`（以及合法在测 `current_state_str`）合并作为可达种子源，再按所属簇成员扩展后执行正向可达遍历，防止偶发落在叶子页（如 `Cluster 13`）的 `utg_paths_exhausted` 误将主界面/核心创建簇整片标为不可达。
+
+3. **窗口续链收敛：上限回归 `2`、重试后保留恢复现场、屏蔽滞留簇局部动作（`android_runtime.py`）**
+   - `MAX_WINDOW_GOALS = 2`，且 `claim_window_chain()` 恢复 `not self._guidance_retry_used`，保证靠重试刚切回的目标页直接交由探索策略深挖。
+   - `select(..., chain=True)` 过滤非导航类的 `in_stagnant_cluster=True` 局部候选（`not (summary['in_stagnant_cluster'] and not is_navigation_function(candidate.function))`），杜绝续链在同一滞留弹窗内反复切换局部控件。
+
+4. **常规低增长窗口中容器创建与开窗提交表单排前（`guidance_evidence.py`、`goal_selection.py`）**
+   - `_shortlist_tier` 在非重试模式（`not prefer_current_page`）下，紧随常规基础过滤层级之后优先排序 `container_creation=True` 或 `open_form_submit=True` 候选，使其稳定处于 `limit=5` 短名单前排而非末席；`prefer_current_page=True` 仍保持当前页直达最高优先。
+   - `ModelGoalSelector.choose_guidance` 强化提示：当非重试窗口存在可达且未验证的 `container_creation` 或 `open_form_submit` 时，应优先选择该创建/提交入口（即使其 `exploration_priority` 较大或 `coverage_score` 为 `0`），打破主界面导航循环并打通深层数据流。
 
 ## 运行和证据
 

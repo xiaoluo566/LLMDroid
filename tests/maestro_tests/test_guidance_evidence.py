@@ -930,6 +930,61 @@ def test_post_restart_unreachable_states_isolates_one_way_cold_start_prefix():
     assert post_restart_unreachable_states(utg, landings, 'app', utg.clusters) == frozenset()
 
 
+def test_post_restart_unreachable_states_preserves_main_hub_clusters_when_failed_route_landed_on_leaf():
+    from maestro.guidance_evidence import post_restart_unreachable_states
+
+    launcher = state('s0', 'launcher', (), app='launcher')
+    onboard1 = state('s1', 'onboarding-start', ())
+    main = state('s2', 'main', ())
+    categories = state('s3', 'categories', ())
+    leaf = state('s4', 'leaf-onboarding', ())
+    subleaf = state('s5', 'subleaf', ())
+    graph = nx.DiGraph()
+    graph.add_nodes_from((page.state_str, {'state': page}) for page in
+                         (launcher, onboard1, main, categories, leaf, subleaf))
+    graph.add_edges_from([
+        ('s0', 's1'), ('s1', 's2'), ('s2', 's3'), ('s2', 's4'), ('s4', 's5'), ('s0', 's2'),
+    ])
+    start1 = SimpleNamespace(intent='am start app/.Main', is_start_event=lambda: True)
+    start2 = SimpleNamespace(intent='am start app/.Main', is_start_event=lambda: True)
+
+    def cluster(index, *members):
+        return SimpleNamespace(get_id=lambda: index, get_states=lambda: members)
+
+    clusters = (cluster(1, onboard1), cluster(2, main), cluster(3, categories), cluster(4, leaf, subleaf))
+    utg = SimpleNamespace(
+        G=graph,
+        clusters=clusters,
+        transitions=[(launcher, start1, onboard1), (launcher, start2, main)],
+    )
+
+    unreachable = post_restart_unreachable_states(utg, frozenset({leaf.state_str}), 'app', utg.clusters)
+
+    assert unreachable == frozenset({onboard1.state_str})
+
+
+def test_shortlist_places_container_creation_and_open_form_submit_ahead_of_observed_routes_outside_retry():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    observed = replace(base, candidate_id='onboarding', function='start onboarding', target_cluster_id='2')
+    create_tag = replace(base, candidate_id='create_tag', function='create a tag', target_cluster_id='3')
+    save_cat = replace(base, candidate_id='save_cat', function='save category', target_cluster_id='4')
+    live = replace(base, candidate_id='live_nav', function='navigate to Schedule', target_cluster_id='1')
+    summaries = {
+        'onboarding': _shortlist_summary(route=6, score=8),
+        'create_tag': _shortlist_summary(route=6, unverified_creation=True, container_creation=True),
+        'save_cat': _shortlist_summary(route=7, open_form_submit=True),
+        'live_nav': _shortlist_summary(route=0, score=3),
+    }
+
+    normal = guidance_shortlist((observed, create_tag, save_cat, live), summaries, limit=4, prefer_current_page=False)
+    retry = guidance_shortlist((observed, create_tag, save_cat, live), summaries, limit=4, prefer_current_page=True)
+
+    assert {item.candidate_id for item, _ in normal[:2]} == {'create_tag', 'save_cat'}
+    assert retry[0][0].candidate_id == 'live_nav'
+
+
 def test_dismiss_action_covers_compound_skip_or_consider_later_phrases():
     from maestro.guidance_evidence import dismiss_action
 

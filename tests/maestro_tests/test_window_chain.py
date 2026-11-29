@@ -32,10 +32,10 @@ def window(monkeypatch):
         case.teardown_method()
 
 
-def test_window_chain_caps_three_goals():
+def test_window_chain_caps_two_goals():
     from maestro.android_runtime import MAX_WINDOW_GOALS
 
-    assert MAX_WINDOW_GOALS == 3
+    assert MAX_WINDOW_GOALS == 2
 
 
 def test_window_chain_rejects_compact_window_without_pass(monkeypatch):
@@ -115,7 +115,7 @@ def complete_window_navigation(case, monkeypatch, name, *, index, retry=False, c
     assert runtime.prepare(selected) is None
 
 
-def test_window_chain_can_be_claimed_after_retry_completes_with_pass(monkeypatch):
+def test_window_chain_is_blocked_after_retry_even_when_retry_passes(monkeypatch):
     case = follow_up.TestGuidanceFollowUp()
     case.setup_method()
     try:
@@ -127,29 +127,47 @@ def test_window_chain_can_be_claimed_after_retry_completes_with_pass(monkeypatch
 
         assert [row['status'] for row in case.records('goal_finished')] == ['BLOCKED', 'PASS']
         assert len(case.records('guidance_retry')) == 1
-        assert runtime.claim_window_chain() is True
+        assert runtime.claim_window_chain() is False
     finally:
         case.teardown_method()
 
 
-def test_window_chain_allows_third_goal_then_stops_at_cap(window, monkeypatch):
+def test_window_chain_allows_second_goal_then_stops_at_cap(window, monkeypatch):
     case, _, _ = window
     runtime = case.runtime
     runtime._guidance_budget = replace(runtime._guidance_budget, events_left=12, model_calls_left=6)
 
     assert runtime.claim_window_chain() is True
+    assert runtime.claim_window_chain() is False
     complete_window_navigation(case, monkeypatch, 'statistics', index=4, chain=True)
+
+    assert [row['status'] for row in case.records('goal_finished')] == ['PASS'] * 2
+    assert [row['candidate_id'] for row in case.records('window_chain_started')] == ['statistics']
     assert runtime._window_goals_completed == 2
-
-    assert runtime.claim_window_chain() is True
+    assert (runtime._guidance_budget.events_left, runtime._guidance_budget.model_calls_left) == (11, 5)
     assert runtime.claim_window_chain() is False
-    complete_window_navigation(case, monkeypatch, 'reports', index=6, chain=True)
 
-    assert [row['status'] for row in case.records('goal_finished')] == ['PASS'] * 3
-    assert [row['candidate_id'] for row in case.records('window_chain_started')] == ['statistics', 'reports']
-    assert runtime._window_goals_completed == 3
-    assert (runtime._guidance_budget.events_left, runtime._guidance_budget.model_calls_left) == (10, 4)
-    assert runtime.claim_window_chain() is False
+
+def test_chain_excludes_local_non_navigation_action_in_stagnant_cluster(window, monkeypatch):
+    case, _, _ = window
+    runtime = case.runtime
+    runtime._guidance_budget = replace(runtime._guidance_budget, events_left=12, model_calls_left=6)
+    stagnant_page = follow_up.native_page('picker', 'picker', fixture.view('day', 'Select day'), index=7)
+    stagnant_page.structure_str = 'picker-family'
+    stagnant_page.get_cluster = lambda: SimpleNamespace(get_id=lambda: 7, get_states=lambda: (stagnant_page,))
+    case.case.utg.app = SimpleNamespace(package_name='app')
+    tab_event = SimpleNamespace(view=stagnant_page.views[0], get_action_type=lambda: SimpleNamespace(name='CLICK'))
+    case.case.utg.transitions = [(stagnant_page, tab_event, stagnant_page)] * 12
+    stagnant_local = case.case.candidate(stagnant_page, 'day', 'select day item', cluster='7')
+    remote_nav = replace(chain_candidate(case, 'stats', 4), function='navigate to Statistics')
+    chain_pool(case, monkeypatch, (stagnant_local, remote_nav), route_costs={4: 2, 7: 0})
+    case.backend.responses['goal_selection'] = {'candidate_id': remote_nav.candidate_id}
+
+    selected = runtime.select(case.case.utg, current_state=stagnant_page, chain=True)
+
+    assert selected == remote_nav
+    offered = case.backend.requests[-1].payload['candidates']
+    assert [row['candidate_id'] for row in offered] == [remote_nav.candidate_id]
 
 
 @pytest.mark.parametrize('kind,route_cost', [('far', 4), ('dismiss', 1), ('scroll', 1), ('stale', 1)])

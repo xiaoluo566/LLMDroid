@@ -96,15 +96,21 @@ def previously_attempted(utg, identity):
 
 
 def live_follow_up_actions(state, page, utg, attempted_follow_ups, *, exclude_resource_ids=(),
-                           exclude_widget_ids=(), prefer_new_from_resource_ids=None):
+                           exclude_widget_ids=(), prefer_new_from_resource_ids=None,
+                           prefer_new_from_widget_ids=None):
     if state is None or page.state_id != state.state_str:
         return ()
     _, actions = _destination_actions(state, set())
-    prior = frozenset(prefer_new_from_resource_ids or ())
+    prior_resources = frozenset(prefer_new_from_resource_ids or ())
+    prior_widgets = frozenset(prefer_new_from_widget_ids or ())
     eligible = []
     for _, action in sorted(actions.items(), key=lambda item: (
-            bool(item[1].resource_id) and item[1].resource_id in prior,
-            item[1].resource_id or '', item[1].label.casefold(), item[1].widget_id)):
+            (bool(item[1].resource_id) and item[1].resource_id in prior_resources)
+            or item[1].widget_id in prior_widgets,
+            not bool(item[1].resource_id),
+            item[1].resource_id or '',
+            item[1].label.casefold(),
+            item[1].widget_id)):
         if ((action.resource_id and action.resource_id in exclude_resource_ids)
                 or action.widget_id in exclude_widget_ids
                 or action.kind != ActionKind.CLICK):
