@@ -133,6 +133,7 @@ class AndroidRuntime:
         self._attempted_follow_ups = frozenset()
         self._failed_guidance_routes = frozenset()
         self._recent_failed_guidance_routes = frozenset()
+        self._route_failed_clusters = {}
         self._verified_functions = frozenset()
         self._verified_entities = set()
         self._planned_form_passed = False
@@ -256,6 +257,7 @@ class AndroidRuntime:
                     if summaries[c.candidate_id]['route_actions'] <= 3
                     and not summaries[c.candidate_id]['stale_ephemeral_anchor']
                     and not summaries[c.candidate_id]['anchor_missing_state']
+                    and not summaries[c.candidate_id]['route_failed_cluster']
                     and not summaries[c.candidate_id]['dismiss_action']
                     and not summaries[c.candidate_id]['scroll_only']
                     and (summaries[c.candidate_id]['coverage_score'] > 0
@@ -289,7 +291,10 @@ class AndroidRuntime:
                                            for c in candidates)
             first_entry_candidate_count = sum(summaries[c.candidate_id]['first_entry']
                                               for c in candidates)
-            summaries = guidance_shortlist(candidates, summaries, stagnant=bool(stagnant))
+            summaries = guidance_shortlist(
+                candidates, summaries, stagnant=bool(stagnant),
+                prefer_current_page=(retry_reason == 'utg_paths_exhausted'),
+            )
             candidates = tuple(c for c, _ in summaries)
         self.canary_fired = self.canary
         trigger = ('window_chain' if chain else 'guidance_retry' if retry
@@ -408,7 +413,12 @@ class AndroidRuntime:
             anchor = next(w for w in candidate.widgets if w.widget_id == candidate.target_widget_id)
             verified = verification_key(candidate) in self._verified_functions
             recent_route_failure = not present and key in self._recent_failed_guidance_routes
-            deprioritized = verified or recent_route_failure
+            failed_cluster_count = self._route_failed_clusters.get(candidate.target_cluster_id)
+            route_failed_cluster = bool(
+                not present and failed_cluster_count is not None
+                and cluster_counts.get(candidate.target_cluster_id, 0) <= failed_cluster_count
+            )
+            deprioritized = verified or recent_route_failure or route_failed_cluster
             priority = value.priority(deprioritized)
             follow_up = value.follow_up_actions
             score = 0 if deprioritized else len(follow_up) / (cost + 1)
@@ -463,6 +473,7 @@ class AndroidRuntime:
                 'untried_destination_actions': value.untried_destination_actions,
                 'exploration_priority': priority,
                 'recent_route_failure': recent_route_failure,
+                'route_failed_cluster': route_failed_cluster,
                 'coverage_score': score,
                 'first_entry': first_entry,
                 'in_stagnant_cluster': in_stagnant,
@@ -640,6 +651,13 @@ class AndroidRuntime:
                     self._guidance_missing_anchor_clusters |= {self.candidate.target_cluster_id}
                 if reason == 'utg_paths_exhausted':
                     self._failed_guidance_routes |= {key}
+                    cluster_counts = cluster_state_counts(self.utg)
+                    known_count = cluster_counts.get(self.candidate.target_cluster_id, 0)
+                    if known_count > 0:
+                        self._route_failed_clusters[self.candidate.target_cluster_id] = max(
+                            self._route_failed_clusters.get(self.candidate.target_cluster_id, 0),
+                            known_count,
+                        )
                 self._guidance_retry_reason = reason
         self.finish('BLOCKED', reason, mark_attempted=False)
 

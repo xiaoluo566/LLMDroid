@@ -374,6 +374,28 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 4. **`select/choose` 打开独立选择器页的 `GoalAgent` 与 `follow_up` 回退（`android_runtime.py`）**
    - 紧凑模式下 `_supports_goal_agent()` 允许非导航的 `contract.kind == 'target_selected'` 保留前后观测。当确定性 `evaluate_goal` 对该目标判 `UNKNOWN`、页面确实发生切换且原 `target_widget_id` 已不在新页面上（说明点击打开了独立选择器页面而非同按钮置 `selected`）时，自动回退 `_ask_goal_agent` 裁决，并在判 `PASS` 后沿用新显露控件规则启动 `_start_follow_up`。
 
+## 跨应用重启不可达簇记忆、当前页零跳入口保底与回退跳过降权
+
+围绕 Wikipedia 与 Fing 跨应用诊断共同暴露的三类通用机制缺陷——“带一次性引导流的应用在冷启动跳过后导致早期簇永久不可达、高历史分回退/跳过引导动作长期挤占短名单并掩盖当前页 0 跳业务入口、`utg_paths_exhausted` 重试仍不断挑选高历史分远程路径直至触发三目标零下发停轮”，继续严格限定在 MAESTRO §3.2 多 Agent 指导层新增以下三项通用契约（不改动 §3.1 原始探索底座，无 App 特化）：
+
+1. **纯回退与一次性跳过/延后引导的通用降权（`guidance_evidence.py`）**
+   - `dismiss_action(function, resource_id)` 在既有取消/拒绝前缀与负向按钮 `resource_id` 基础上，通用扩展识别：
+     - 纯回退/向上返回描述：`^(?:(?:go|navigate|return|move)\s+back\b|(?:back|return)\s+to\s+previous\b|navigate\s+up\b|返回上一[级层]?|返回$|转到上一层级)`（忽略大小写）；
+     - 一次性引导跳过/延后确认描述：`^(?:skip\s+(?:onboarding|tutorial|intro|welcome|sign[\s-]?in|login|setup)\b|defer\b|continue\s+without\b|not\s+now\b|maybe\s+later\b|i['’]?ll\s+think\s+about\s+it\b|stay\s+logged\s+in\b|跳过|稍后再说|暂不)`（忽略大小写）；
+     - 资源 ID 归一化名（`_control_name`）精确匹配 `navigate up`、`back button` 或 `skip button`。
+   - 保持现有负面语义词隔离（`filter closed items`、`open dismiss settings`、`ignorelist open`、普通业务入口如 `navigate to Tools` 均仍为 `False`）。
+   - `guidance_shortlist` 划分高分观测集 `observed` 时仅纳入 `s['coverage_score'] > 0 and not s.get('dismiss_action') and not s.get('route_failed_cluster')`，避免高历史分的回退/跳过/已失效路径候选挤掉未验证业务候选。
+
+2. **跨窗口 `utg_paths_exhausted` 重启不可达簇记忆（`android_runtime.py`、`guidance_evidence.py`）**
+   - `AndroidMaestroRuntime` 维护跨低增长窗口的 `self._route_failed_clusters: dict[str, int]`，当 `block_navigation('utg_paths_exhausted')` 触发且目标尚未下发动作、且该簇在 UTG 中存在已记录状态（`count > 0`）时，记录 `candidate.target_cluster_id` 当时已采集的状态数。
+   - `_rank_guidance` 标注 `route_failed_cluster = bool(not present and failed_count is not None and cluster_counts.get(candidate.target_cluster_id, 0) <= failed_count)`：只要该簇处于非实时页面（`not present`）且 UTG 未新增该簇状态，同簇其他一次性引导候选均视为 `deprioritized`（`priority=5`、`coverage_score=0`），并在 `select(..., chain=True)` 中直接排除、在 `_shortlist_tier` 中沉至最低失效层级（与 `anchor_missing_state`、`stale_ephemeral_anchor` 同级）；一旦后续探索自然重新进入该簇（状态数增加）或目标控件就出现在当前实时页面上（`present=True`），自动解除降权。
+
+3. **当前页 0 跳未尝试入口保底与 `utg_paths_exhausted` 重试当前页优先（`guidance_evidence.py`、`android_runtime.py`、`goal_selection.py`）**
+   - `_comparison_candidate(ranked, observed)` 排除 `dismiss_action`、`route_failed_cluster` 与 `scroll_only` 候选，并在排序元组中将 `not (bool(summary.get('current_page')) and summary.get('anchor_history') == 'untried')` 置于远程多步候选之前。
+   - 在 `guidance_shortlist(..., prefer_current_page: bool = False)` 中：当存在 `observed` 且 `limit > 1`，若 `observed`、`creation_slots` 与 `reserved` 均尚未包含可直点的当前页未尝试业务入口（`current_page=True`、`anchor_history == 'untried'`、且非 `dismiss_action` / `scroll_only` / `goal_verified` / `route_failed_cluster`），额外保底预留 1 个槽位选出最优实时直达入口（即使当前页面簇位于 `stagnant_clusters` 中，也保证不丢失本页可直达的底部 Tab 或子功能入口）。
+   - 当 `android_runtime.select` 因 `retry_reason == 'utg_paths_exhausted'` 触发重试时，向 `guidance_shortlist` 传入 `prefer_current_page=True`，使可执行的 `current_page=True`（`route_actions == 0`）候选在非失效/非降权层中优先于需跨页导航的 `route_actions > 0` 候选。
+   - `ModelGoalSelector.choose_guidance` 指令补充一条约束：当列表存在可执行的非降权业务入口（特别是 `current_page: true` 的 `untried` 入口）时，避免选择 `dismiss_action` 与 `route_failed_cluster` 候选。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

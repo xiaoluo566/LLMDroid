@@ -255,6 +255,7 @@ class ModelGoalSelector:
                             'low_visit_cluster 为真表示该深层页面簇访问次数很少且存在可点击或输入功能，应优先探索以解锁新区域。'
                             '当不存在正 coverage_score 候选时，unreached_navigation 应优先于 low_visit_cluster 局部动作（即使前者的 exploration_priority 数值更高）。'
                             'container_creation 为真表示尚未验证落库的基础容器实体创建入口（如分类/标签/目录/项目），open_form_submit 为真表示当前存在未提交的可编辑表单且尚未保存该实体；当对应实体尚未验证时应优先选择 container_creation 或 open_form_submit 以打通前置依赖。'
+                            'route_failed_cluster 为真表示该目标簇在之前重启导航中路径已耗尽；存在可执行的非降权业务入口（特别是 current_page 为真的 untried 入口）时，避免选择 dismiss_action 与 route_failed_cluster。'
                             'dismiss_action 为真表示取消或关闭类动作，通常不带来新覆盖，仅作兜底。'
                             'follow_up_actions 来自历史目的页，表示可再探索的点击或输入机会。实际执行依赖实时页面。'
                             'first_entry 为真表示可达且尚未尝试的原生单击入口，目的页仍未知。'

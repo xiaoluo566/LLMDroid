@@ -743,3 +743,122 @@ def test_shortlist_demotes_stale_and_prefers_low_visit_within_tier():
     ordered = [c.candidate_id for c, _ in guidance_shortlist(pool, {k: summary(k) for k in ids}, limit=4)]
     assert ordered[:2] == ['low', 'high']
     assert set(ordered[2:]) == {'stale', 'missing'}
+
+
+def test_dismiss_action_recognizes_back_and_onboarding_without_matching_business_actions():
+    from maestro.guidance_evidence import dismiss_action
+
+    cases = (
+        ('go back', None, True),
+        ('navigate back', None, True),
+        ('return to previous screen', None, True),
+        ('back to previous', None, True),
+        ('转到上一层级', None, True),
+        ('返回', None, True),
+        ('skip onboarding', None, True),
+        ("defer account creation / I'll think about it", None, True),
+        ('continue without location permission', None, True),
+        ('stay logged in / continue', None, True),
+        ('Next', 'app:id/skip_button', True),
+        ('Back', 'app:id/navigate_up', True),
+        ('navigate to Tools', 'app:id/tab_tools', False),
+        ('open backorder list', None, False),
+    )
+    mismatches = [(function, resource, expected) for function, resource, expected in cases
+                  if dismiss_action(function, resource) is not expected]
+    assert mismatches == []
+
+
+def _shortlist_summary(*, route, score=0, priority=1, **flags):
+    return {'first_entry': False, 'coverage_score': score, 'exploration_priority': priority,
+            'navigation_no_transition_origins': 0, 'goal_verified': False, 'recent_route_failure': False,
+            'current_page': route == 0, 'route_actions': route, 'source_rank': route,
+            'anchor_history': 'observed_transition' if score else 'untried', **flags}
+
+
+@pytest.mark.parametrize('flag', ['dismiss_action', 'route_failed_cluster'])
+def test_shortlist_does_not_let_downweighted_observed_scores_hide_business_candidates(flag):
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    blocked = replace(base, candidate_id='blocked', function='open old panel', target_cluster_id='1')
+    reports = replace(base, candidate_id='reports', function='open reports', target_cluster_id='2')
+    settings = replace(base, candidate_id='settings', function='edit settings', target_cluster_id='3')
+    summaries = {
+        'blocked': _shortlist_summary(route=5, score=8, priority=5, **{flag: True}),
+        'reports': _shortlist_summary(route=1),
+        'settings': _shortlist_summary(route=2),
+    }
+
+    picked = guidance_shortlist((blocked, reports, settings), summaries, limit=2)
+
+    assert [item.candidate_id for item, _ in picked] == ['reports', 'settings']
+
+
+def test_shortlist_reserves_live_untried_business_slot_alongside_observed_routes_and_creation():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    observed = (
+        replace(base, candidate_id='reports', function='open reports', target_cluster_id='2'),
+        replace(base, candidate_id='settings', function='edit settings', target_cluster_id='3'),
+    )
+    creation = replace(base, candidate_id='create', function='create category', target_cluster_id='4')
+    live = replace(base, candidate_id='tools', function='navigate to Tools', target_cluster_id='1')
+    summaries = {
+        'reports': _shortlist_summary(route=5, score=8),
+        'settings': _shortlist_summary(route=6, score=7),
+        'create': _shortlist_summary(route=2, unverified_creation=True, container_creation=True),
+        'tools': _shortlist_summary(route=0, in_stagnant_cluster=True),
+    }
+
+    picked = guidance_shortlist((*observed, creation, live), summaries, limit=3, stagnant=True)
+    ids = {item.candidate_id for item, _ in picked}
+
+    assert len(picked) == 3
+    assert {'create', 'tools'} <= ids
+    assert ids & {'reports', 'settings'}
+
+
+def test_shortlist_prefers_current_page_actions_over_higher_scored_remote_actions_on_request():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    remote = replace(base, candidate_id='reports', function='open reports', target_cluster_id='2')
+    live = replace(base, candidate_id='tools', function='navigate to Tools', target_cluster_id='1')
+    summaries = {'reports': _shortlist_summary(route=6, score=8),
+                 'tools': _shortlist_summary(route=0, score=1)}
+
+    picked = guidance_shortlist((remote, live), summaries, limit=2, prefer_current_page=True)
+
+    assert [item.candidate_id for item, _ in picked] == ['tools', 'reports']
+
+
+@pytest.mark.parametrize('flag', ['dismiss_action', 'route_failed_cluster', 'scroll_only'])
+def test_comparison_candidate_skips_downweighted_or_scroll_only_actions(flag):
+    from maestro.guidance_evidence import _comparison_candidate
+
+    base = candidate()
+    blocked = replace(base, candidate_id='blocked', function='open old panel', target_cluster_id='2')
+    healthy = replace(base, candidate_id='reports', function='open reports', target_cluster_id='3')
+    ranked = ((blocked, _shortlist_summary(route=1, **{flag: True})),
+              (healthy, _shortlist_summary(route=6)))
+
+    picked = _comparison_candidate(ranked, ())
+
+    assert picked is not None and picked[0] == healthy
+
+
+def test_comparison_candidate_prefers_live_untried_action_over_remote_first_entry():
+    from maestro.guidance_evidence import _comparison_candidate
+
+    base = candidate()
+    remote = replace(base, candidate_id='remote', function='navigate to Reports', target_cluster_id='2',
+                     navigation_identity=('app/.Main', 'app:id/reports', ('view',)))
+    live = replace(base, candidate_id='live', function='open tools', target_cluster_id='1')
+    ranked = ((remote, _shortlist_summary(route=6, first_entry=True)),
+              (live, _shortlist_summary(route=0)))
+
+    picked = _comparison_candidate(ranked, ())
+
+    assert picked is not None and picked[0] == live

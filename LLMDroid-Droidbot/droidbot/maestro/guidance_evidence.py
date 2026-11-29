@@ -30,10 +30,17 @@ _PICKER_ITEM = re.compile(
 )
 _GENERIC_NAMES = {'', 'button', 'control', 'content', 'item', 'label', 'input', 'field', 'text'}
 _CONTAINER_SUFFIXES = {'container', 'layout', 'view', 'wrapper', 'scrim', 'backdrop', 'scroll', 'header'}
-_DISMISS_ACTION = re.compile(r'^(?:(?:cancel|dismiss|close|ignore|decline)\b|取消|关闭|忽略|拒绝)', re.I)
+_DISMISS_ACTION = re.compile(
+    r'^(?:(?:cancel|dismiss|close|ignore|decline|defer)\b'
+    r'|skip\s+(?:onboarding|tutorial|intro|welcome|sign[\s-]?in|login|setup)\b'
+    r'|continue\s+without\b|not\s+now\b|maybe\s+later\b|i[\'\u2019]?ll\s+think\s+about\s+it\b|stay\s+logged\s+in\b'
+    r'|(?:go|navigate|return|move)\s+back\b|(?:back|return)\s+to\s+previous\b|navigate\s+up\b'
+    r'|取消|关闭|忽略|拒绝|跳过|稍后再说|暂不|返回上一[级层]?|返回$|转到上一层级)',
+    re.I,
+)
 _NEGATIVE_RESOURCE = re.compile(
     r'^(?:(?:button )?(?:default )?negative(?: button)?|'
-    r'(?:cancel|dismiss|close|ignore|decline)(?: button)?)$', re.I)
+    r'(?:cancel|dismiss|close|ignore|decline|skip|back)(?: button)?|navigate up)$', re.I)
 _PLACEHOLDER_RESOURCE = re.compile(
     r'\b(?:empty (?:view|state|text|message|list|label|placeholder)'
     r'|placeholder(?: (?:view|text|label))?'
@@ -468,15 +475,21 @@ def stale_ephemeral_anchor(candidate, source, clusters, *, min_later_states=2, r
     return not any(_state_has_visible_anchor(state, anchor) for state in recent)
 
 
-def _shortlist_tier(candidate, summary, *, unreached_first=False):
+def _shortlist_tier(candidate, summary, *, unreached_first=False, prefer_current_page=False):
     same_cluster_missing = summary.get('anchor_missing_cluster', False)
     keep_clickable_in_cluster = (
         summary.get('exploration_priority', 5) <= 1 and not summary.get('scroll_only', False)
     )
     return (
-        summary.get('anchor_missing_state', False) or summary.get('stale_ephemeral_anchor', False),
-        summary.get('in_stagnant_cluster', False) and not is_navigation_function(candidate.function),
+        summary.get('anchor_missing_state', False)
+        or summary.get('stale_ephemeral_anchor', False)
+        or summary.get('route_failed_cluster', False),
+        False if (prefer_current_page and summary.get('current_page', False)
+                  and not summary.get('dismiss_action', False))
+        else summary.get('in_stagnant_cluster', False) and not is_navigation_function(candidate.function),
         summary.get('dismiss_action', False),
+        not (prefer_current_page and bool(summary.get('current_page', False))
+             and not summary.get('dismiss_action', False)),
         not unreached_first,
         same_cluster_missing and not keep_clickable_in_cluster,
         summary.get('scroll_only', False),
@@ -484,10 +497,45 @@ def _shortlist_tier(candidate, summary, *, unreached_first=False):
     )
 
 
-def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
+def _live_untried_candidate(ranked, existing):
+    existing_ids = {c.candidate_id for c, _ in existing}
+    if any(s.get('current_page') and s.get('anchor_history') == 'untried'
+           and not s.get('dismiss_action') and not s.get('scroll_only')
+           and not s.get('goal_verified') and not s.get('route_failed_cluster')
+           for _, s in existing):
+        return None
+    alternatives = [
+        item for item in ranked
+        if item[0].candidate_id not in existing_ids
+        and item[1].get('current_page')
+        and item[1].get('anchor_history') == 'untried'
+        and not item[1].get('dismiss_action')
+        and not item[1].get('scroll_only')
+        and not item[1].get('goal_verified')
+        and not item[1].get('route_failed_cluster')
+        and not item[1].get('anchor_missing_state')
+        and not item[1].get('stale_ephemeral_anchor')
+    ]
+    if not alternatives:
+        return None
+    return min(alternatives, key=lambda item: (
+        not item[1].get('first_entry', False),
+        not is_navigation_function(item[0].function),
+        item[1].get('exploration_priority', 5),
+        item[1].get('route_actions', 0),
+        item[1].get('source_rank', 0),
+    ))
+
+
+def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer_current_page=False):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
     first_entry = next((item for item in ranked if item[1]['first_entry']), None)
-    observed = [(c, s) for c, s in ranked if s['coverage_score'] > 0]
+    observed = [
+        (c, s) for c, s in ranked
+        if s['coverage_score'] > 0
+        and not s.get('dismiss_action')
+        and not s.get('route_failed_cluster')
+    ]
     chosen, reserved = [], None
     creation_slots = []
     if observed:
@@ -510,8 +558,10 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
             ))
             creation_slots = creation_pool[:creation_budget]
             limit -= len(creation_slots)
-        elif limit > 1:
-            reserved = _comparison_candidate(ranked, observed)
+        if limit > 1:
+            reserved = _live_untried_candidate(ranked, (*observed, *creation_slots))
+            if reserved is None and not creation_slots:
+                reserved = _comparison_candidate(ranked, observed)
             if reserved is not None:
                 limit -= 1
         ranked = observed
@@ -546,7 +596,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
         eligible = (i for i, (c, _) in enumerate(ranked)
                     if not preserve_non_navigation or not is_navigation_function(c.function))
         best = min(eligible, key=lambda i: (
-            *_shortlist_tier(ranked[i][0], ranked[i][1]),
+            *_shortlist_tier(ranked[i][0], ranked[i][1], prefer_current_page=prefer_current_page),
             ranked[i][1]['exploration_priority'],
             not ranked[i][1].get('low_visit_cluster', False),
             -ranked[i][1]['coverage_score'],
@@ -570,6 +620,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
     chosen.sort(key=lambda item: _shortlist_tier(
         item[0], item[1],
         unreached_first=bool(stagnant and not observed and item[1].get('unreached_navigation', False)),
+        prefer_current_page=prefer_current_page,
     ))
     return tuple(chosen)
 
@@ -580,14 +631,18 @@ def _comparison_candidate(ranked, observed):
     alternatives = []
     for candidate, summary in ranked:
         if (summary['coverage_score'] > 0 or summary['goal_verified'] or summary['recent_route_failure']
+                or summary.get('dismiss_action') or summary.get('route_failed_cluster')
+                or summary.get('scroll_only')
                 or (candidate.navigation_identity
                     and stable_navigation_identity(candidate.navigation_identity) in observed_anchors)):
             continue
         native = navigation_action_key(candidate) is not None
         priority = summary['exploration_priority']
-        if native or priority <= 2:
+        live_untried = bool(summary.get('current_page') and summary.get('anchor_history') == 'untried')
+        if live_untried or native or priority <= 2:
             rank = (bool(summary.get('anchor_missing_state')),
                     bool(summary.get('anchor_missing_cluster')),
+                    not live_untried,
                     not summary['first_entry'], not native, priority,
                     summary['route_actions'], summary['source_rank'])
             alternatives.append((rank, (candidate, summary)))

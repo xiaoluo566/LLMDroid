@@ -787,3 +787,105 @@ class TestCompactGuidance:
         assert self.select((candidate,), live) == candidate
         instruction = self.backend.requests[-1].payload['instruction']
         assert all(flag in instruction for flag in ('container_creation', 'open_form_submit'))
+
+    @pytest.mark.parametrize('recovery', ['cluster-grew', 'anchor-live'])
+    def test_exhausted_route_deprioritizes_same_cluster_across_windows_until_recovery(self, recovery):
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        entry = fixture.page(fixture.view('setup', 'Setup'), index=4, fingerprint='setup')
+        alternate_page = fixture.page(fixture.view('details', 'Details'), index=5, fingerprint='details')
+        live = fixture.page(fixture.view('home', 'Home'), index=1, fingerprint='home')
+        healthy_page = fixture.page(fixture.view('archive', 'Archive'), index=8, fingerprint='archive')
+        failed = self.case.candidate(entry, 'failed', 'open setup', cluster='4')
+        sibling = self.case.candidate(alternate_page, 'sibling', 'open details', cluster='4')
+        healthy = self.case.candidate(healthy_page, 'healthy', 'open archive', cluster='8')
+        members = (entry, alternate_page)
+        cluster = SimpleNamespace(get_id=lambda: 4, get_states=lambda: members)
+        self.utg.clusters = (*self.utg.clusters, cluster)
+        self.utg.maestro_route_costs = lambda: {4: 1, 5: 1, 8: 2}
+        actions = tuple(FollowUpAction(ActionKind.CLICK, f'w{i}', f'app:id/option_{i}', f'Option {i}')
+                        for i in range(2))
+        evidence = {
+            'failed': GuidanceEvidence('untried'),
+            'sibling': GuidanceEvidence('observed_transition', 2, follow_up_actions=actions),
+            'healthy': GuidanceEvidence('observed_transition', 1, follow_up_actions=actions[:1]),
+        }
+        rankings = []
+        rank_guidance = self.runtime._rank_guidance
+
+        def record_rankings(*args, **kwargs):
+            result = rank_guidance(*args, **kwargs)
+            rankings.append(result[1])
+            return result
+
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch.object(self.runtime, '_rank_guidance', side_effect=record_rankings):
+            self.backend.responses['goal_selection'] = {'candidate_id': 'failed'}
+            assert self.select((failed,), live) == failed
+            self.runtime.block_navigation('utg_paths_exhausted')
+            assert getattr(self.runtime, '_route_failed_clusters', {}).get('4') == 2
+
+            for _ in range(2):
+                self.backend.responses['goal_selection'] = {'candidate_id': 'healthy'}
+                assert self.select((sibling, healthy), live) == healthy
+                summary = rankings[-1]['sibling']
+                assert summary['current_page'] is False
+                assert (summary['route_failed_cluster'], summary['coverage_score'],
+                        summary['exploration_priority']) == (True, 0, 5)
+                assert self.backend.requests[-1].payload['candidates'][0]['candidate_id'] == 'healthy'
+                assert self.runtime._route_failed_clusters['4'] == 2
+                self.runtime.finish('UNKNOWN', 'test fixture ended', mark_attempted=False)
+
+            current = alternate_page if recovery == 'anchor-live' else live
+            if recovery == 'cluster-grew':
+                members = (*members, fixture.page(fixture.view('report', 'Report'),
+                                                 index=6, fingerprint='setup-new-state'))
+            self.backend.responses['goal_selection'] = {'candidate_id': 'sibling'}
+            assert self.select((sibling, healthy), current) == sibling
+            recovered = rankings[-1]['sibling']
+            assert recovered['current_page'] is (recovery == 'anchor-live')
+            assert recovered['route_failed_cluster'] is False
+            assert recovered['coverage_score'] > 0
+            assert recovered['exploration_priority'] < 5
+
+    def test_utg_exhaustion_retry_ranks_live_untried_tab_ahead_of_multistep_routes(self):
+        from dataclasses import replace
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        local, live = self.candidate(1, 'tab_tools', 'navigate to Tools', fingerprint='tabs')
+        local = replace(local, navigation_identity=('app/.Main', 'app:id/tab_tools', ('native',)))
+        failed_page = fixture.page(fixture.view('setup', 'Setup'), index=2, fingerprint='setup')
+        remote_page = fixture.page(fixture.view('reports', 'Reports'), index=5, fingerprint='reports')
+        skip_page = fixture.page(fixture.view('skip_button', 'Skip'), index=6, fingerprint='onboarding')
+        failed = self.case.candidate(failed_page, 'failed', 'open setup', cluster='2')
+        remote = self.case.candidate(remote_page, 'remote', 'open reports', cluster='5')
+        skip = self.case.candidate(skip_page, 'skip', 'skip onboarding', cluster='6')
+        self.utg.clusters = (*self.utg.clusters,
+                             SimpleNamespace(get_id=lambda: 2, get_states=lambda: (failed_page,)))
+        self.utg.maestro_route_costs = lambda: {2: 2, 5: 6, 6: 5}
+        option = FollowUpAction(ActionKind.CLICK, 'w1', 'app:id/details', 'Details')
+        evidence = {
+            'failed': GuidanceEvidence('untried'), local.candidate_id: GuidanceEvidence('untried'),
+            'remote': GuidanceEvidence('observed_transition', 1, follow_up_actions=(option,)),
+            'skip': GuidanceEvidence('observed_transition', 1, follow_up_actions=(option,)),
+        }
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch('maestro.android_runtime.stagnant_clusters', return_value=frozenset({'1'})):
+            self.backend.responses['goal_selection'] = {'candidate_id': 'failed'}
+            assert self.select((failed,), live) == failed
+            self.runtime.block_navigation('utg_paths_exhausted')
+            assert self.runtime.claim_guidance_retry() is True
+            self.backend.responses['goal_selection'] = {'candidate_id': local.candidate_id}
+            assert self.select((remote, skip, local), live, retry=True) == local
+
+        offered = self.backend.requests[-1].payload['candidates']
+        assert any(row['candidate_id'] == 'remote' and row['route_actions'] == 6 for row in offered)
+        assert offered[0]['candidate_id'] == local.candidate_id
+        assert offered[0]['current_page'] is True
+        assert offered[0]['route_actions'] == 0
+        assert offered[0]['anchor_history'] == 'untried'
+        assert offered[0]['in_stagnant_cluster'] is True
+        retry, = [row for row in self.case.trace() if row['event'] == 'guidance_retry']
+        assert retry['retry_reason'] == 'utg_paths_exhausted'
