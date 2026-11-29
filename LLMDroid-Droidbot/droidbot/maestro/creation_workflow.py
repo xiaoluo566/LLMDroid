@@ -7,11 +7,71 @@ from .schemas import ActionKind, GoalStatus, WidgetSnapshot
 
 
 _CREATE = re.compile(r'^(?:(?:create|add|new)\s+(?:an?\s+)?(?:new\s+)?|创建|新建|新增|添加|新)', re.I)
-_ENTITIES = {'标签': 'tag', '类别': 'category', '分类': 'category', '笔记': 'note',
-             '便签': 'note', '任务': 'task', '活动': 'activity', '提醒': 'reminder'}
-_SUBMIT = {'save', 'create', 'add', 'done', 'ok', 'confirm', '保存', '创建', '添加', '完成', '确定'}
-_CANCEL = {'cancel', '取消'}
+_SUBMIT_FUNC = re.compile(r'^(?:(?:save|submit|confirm|create|add)\s+(?:an?\s+)?(?:new\s+)?|保存|提交|确认创建|创建|添加)', re.I)
+_ENTITIES = {
+    '标签': 'tag', '类别': 'category', '分类': 'category', '类目': 'category',
+    '文件夹': 'folder', '目录': 'folder', '项目': 'project', '笔记本': 'notebook',
+    '清单': 'list', '列表': 'list', '分组': 'group', '账户': 'account', '账本': 'account',
+    '集合': 'collection', '工作区': 'workspace',
+    '笔记': 'note', '便签': 'note', '任务': 'task', '活动': 'activity', '提醒': 'reminder',
+}
+_CONTAINER_ENTITIES = frozenset({
+    'category', 'folder', 'project', 'notebook', 'list',
+    'group', 'account', 'tag', 'collection', 'workspace',
+})
+_SEARCH_INPUT = re.compile(r'\b(?:search|find|filter|query)\b|搜索|查找|筛选', re.I)
+_SUBMIT = {'save', 'create', 'add', 'done', 'ok', 'confirm', 'submit', 'apply',
+           '保存', '创建', '添加', '完成', '确定', '确认', '提交', '应用'}
+_CANCEL = {'cancel', '取消', 'navigate up', 'back', '转到上一层级', '返回'}
+_NEGATIVE = {'cancel', 'delete', 'remove', 'close', 'dismiss', '取消', '删除', '移除', '关闭'}
 _VARIABLE = 'created_name'
+
+
+def _normalize_words(text):
+    return ' '.join(re.sub(r'[_\-/]+', ' ', text or '').casefold().split())
+
+
+def _is_search_field(widget):
+    tail = (widget.resource_id or '').partition(':id/')[2]
+    return any(_SEARCH_INPUT.search(_normalize_words(value)) for value in (widget.text, tail) if value)
+
+
+def _is_safe_submit(widget):
+    if (widget.widget_type not in {'button', 'clickable'} or widget.checkable
+            or widget.input_occluded or not widget.supports(ActionKind.CLICK)):
+        return False
+    label = _normalize_words(widget.text)
+    tail = _normalize_words((widget.resource_id or '').partition(':id/')[2])
+    tokens = set(label.split() + tail.split())
+    if label in _NEGATIVE or tokens & _NEGATIVE:
+        return False
+    return label in _SUBMIT or (not label and bool(tokens & _SUBMIT))
+
+
+def is_container_entity(entity):
+    """Return True when the normalized entity acts as a structural prerequisite container."""
+    return isinstance(entity, str) and entity.casefold() in _CONTAINER_ENTITIES
+
+
+def form_submit_entity(function, widgets, target_widget_id):
+    """Identify a safe open-form submission control and return its normalized entity name."""
+    if not isinstance(function, str) or not target_widget_id:
+        return None
+    match = _SUBMIT_FUNC.match(function.strip())
+    if match is None:
+        return None
+    raw_entity = function.strip()[match.end():].strip(' \'"“”').casefold()
+    entity = _ENTITIES.get(raw_entity, raw_entity) if re.fullmatch(
+        r'[a-z][a-z -]*|[\u4e00-\u9fff]+', raw_entity) else None
+    if not entity:
+        return None
+    target = next((widget for widget in widgets if widget.widget_id == target_widget_id), None)
+    if target is None or not _is_safe_submit(target):
+        return None
+    if not any(widget.widget_type in {'input', 'editable'} and widget.supports(ActionKind.TEXT)
+               and not widget.input_occluded and not _is_search_field(widget) for widget in widgets):
+        return None
+    return entity
 
 
 def creation_entity(text):
@@ -55,7 +115,7 @@ class CreationForm:
     title: WidgetSnapshot
     field: WidgetSnapshot
     submit: WidgetSnapshot
-    cancel: WidgetSnapshot
+    cancel: WidgetSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -71,15 +131,15 @@ class CreationProgress:
 
 def _creation_form(entity, page):
     titles = [w for w in page.widgets if w.widget_type == 'label' and creation_entity(w.text) == entity]
-    fields = [w for w in page.widgets if w.widget_type in {'input', 'editable'} and w.supports(ActionKind.TEXT)]
+    fields = [w for w in page.widgets if w.widget_type in {'input', 'editable'}
+              and w.supports(ActionKind.TEXT) and not w.input_occluded and not _is_search_field(w)]
     buttons = [w for w in page.widgets if w.widget_type in {'button', 'clickable'} and
                not w.checkable and w.supports(ActionKind.CLICK)]
-    submits = [w for w in buttons if _label(w) in _SUBMIT]
+    submits = [w for w in buttons if _is_safe_submit(w)]
     cancels = [w for w in buttons if _label(w) in _CANCEL]
-    groups = titles, fields, submits, cancels
-    if any(len(group) != 1 for group in groups):
+    if any(len(group) != 1 for group in (titles, fields, submits)) or len(cancels) > 1:
         raise ValueError('No unambiguous matching creation form on the observed page')
-    return CreationForm(*(group[0] for group in groups))
+    return CreationForm(titles[0], fields[0], submits[0], cancels[0] if cancels else None)
 
 
 def begin_creation(entity, contract, state, before, page, evidence):
@@ -113,6 +173,8 @@ def _ready_form(progress, page, value):
     if field is None or not field.supports(ActionKind.TEXT) or (value is not None and field.text != value):
         return False
     for frozen in (form.title, form.submit, form.cancel):
+        if frozen is None:
+            continue
         current = _find(page, frozen)
         if current is None or _identity(current) != _identity(frozen) or current.input_occluded:
             return False

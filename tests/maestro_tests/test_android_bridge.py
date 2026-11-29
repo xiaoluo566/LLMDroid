@@ -469,3 +469,33 @@ def test_all_cluster_pool_unmasks_business_functions_after_shared_navigation():
     assert len(keys) == len(set(keys))
     for i in (1, 11, 12):
         assert all((str(i), f'business {i}-{n}') in keys for n in range(3))
+
+
+def test_all_cluster_pool_defaults_to_ten_and_recovers_zero_importance_functions():
+    from maestro.android_bridge import read_candidate_pool
+
+    scores = {'create category': 0, 'get started': 1, 'save category': 0}
+    scores.update({f'open section {i}': i for i in range(2, 7)})
+    scores.update({f'previously clicked {i}': 0 for i in range(3)})
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    widget_by_name = {name: object() for name in scores}
+    raw = page(*(view(f'example.app:id/control_{i}', clickable=True, widget=target)
+                 for i, target in enumerate(widget_by_name.values())))
+    cluster = Cluster(1, dict.fromkeys(scores, raw))
+    cluster.get_function_target_widget = widget_by_name.get
+    cluster.to_json = lambda reanalysis=False: {'Function List': scores}
+
+    def write_top_five(out, ignore_importance=False):
+        names = [name for name in ranked if ignore_importance or scores[name] > 0]
+        out['State1'] = {'FunctionList': names[:5]}
+
+    cluster.write_overview_top5_tojson = write_top_five
+    utg = SimpleNamespace(clusters=(cluster,))
+    legacy = read_candidate_pool('run', utg, 'example.app', include_all_clusters=False)
+    assert [candidate.function for candidate in legacy.candidates] == ranked[:5]
+    assert all(scores[entry.function] > 0 for entry in legacy.functions)
+
+    expanded = read_candidate_pool('run', utg, 'example.app', include_all_clusters=True)
+    assert [candidate.function for candidate in expanded.candidates] == ranked[:10]
+    assert [entry.function for entry in expanded.functions] == ranked[:10]
+    assert {'create category', 'save category'} <= {entry.function for entry in expanded.functions}

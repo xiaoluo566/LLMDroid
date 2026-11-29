@@ -305,7 +305,7 @@ def _bind_cluster_functions(run_id, ordered_clusters, package_name, observations
 
 
 def read_candidate_pool(run_id, utg, package_name, clusters=None, *,
-                        include_all_clusters=False, per_cluster_limit=5):
+                        include_all_clusters=False, per_cluster_limit=10):
     """Keep baseline entries and report which ones can bind to a safe native action."""
     if not include_all_clusters:
         ranked = tuple(islice(utg.clusters if clusters is None else clusters, 10))
@@ -329,9 +329,7 @@ def read_candidate_pool(run_id, utg, package_name, clusters=None, *,
 
     ordered = maestro_cluster_order(getattr(utg, "clusters", ()), clusters)
     observations = {}
-    records = _bind_cluster_functions(run_id, ordered, package_name, observations, ignore_importance=False)
-    if not records:
-        records = _bind_cluster_functions(run_id, ordered, package_name, observations, ignore_importance=True)
+    records = _bind_cluster_functions(run_id, ordered, package_name, observations, ignore_importance=True)
     anchor_clusters, nav_clusters = defaultdict(set), defaultdict(set)
     for _, candidate, source in records:
         if candidate is None:

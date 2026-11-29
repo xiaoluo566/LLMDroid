@@ -254,6 +254,7 @@ class ModelGoalSelector:
                             'anchor_missing_state 为真表示该动作与刚因锚点缺失阻塞的候选同源，stale_ephemeral_anchor 为真表示该历史弹窗锚点在同簇最近画面已消失，scroll_only 为真表示仅支持滑动；优先正常点击或输入。'
                             'low_visit_cluster 为真表示该深层页面簇访问次数很少且存在可点击或输入功能，应优先探索以解锁新区域。'
                             '当不存在正 coverage_score 候选时，unreached_navigation 应优先于 low_visit_cluster 局部动作（即使前者的 exploration_priority 数值更高）。'
+                            'container_creation 为真表示尚未验证落库的基础容器实体创建入口（如分类/标签/目录/项目），open_form_submit 为真表示当前存在未提交的可编辑表单且尚未保存该实体；当对应实体尚未验证时应优先选择 container_creation 或 open_form_submit 以打通前置依赖。'
                             'dismiss_action 为真表示取消或关闭类动作，通常不带来新覆盖，仅作兜底。'
                             'follow_up_actions 来自历史目的页，表示可再探索的点击或输入机会。实际执行依赖实时页面。'
                             'first_entry 为真表示可达且尚未尝试的原生单击入口，目的页仍未知。'

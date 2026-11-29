@@ -1,6 +1,7 @@
 """Live page stages for a creation goal originally planned as a single click."""
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -46,13 +47,15 @@ class CreationBackend(FakeDecisionBackend):
 
 
 @pytest.fixture
-def scenario(tmp_path):
-    before = page('list', widget('tag_add', '新建标签'), widget('tag_title', 'Other', 'TextView'))
+def scenario(tmp_path, request):
+    entity, label = getattr(request, 'param', ('tag', '标签'))
+    before = page('list', widget(f'{entity}_add', f'新建{label}'),
+                  widget(f'{entity}_title', 'Other', 'TextView'))
     backend = CreationBackend()
     runtime = AndroidRuntime(SimpleNamespace(output_dir=tmp_path, package_name='example.app'), backend)
     observed = snapshot_from_device(runtime.run_id, 0, before)
     backend.anchor = observed.widgets[0].widget_id
-    candidate = GoalCandidate(runtime.run_id, 'c1', '1', 'create a new tag', 'states/state_1.json',
+    candidate = GoalCandidate(runtime.run_id, 'c1', '1', f'create a new {entity}', 'states/state_1.json',
                               '1', observed.widgets, backend.anchor)
     with patch('maestro.android_runtime.read_candidate_pool', return_value=CandidatePool((), (candidate,))):
         assert runtime.select(SimpleNamespace(clusters=()))
@@ -148,3 +151,80 @@ def test_preflight_rejects_save_if_value_changes_without_changing_hash(scenario)
         event = runtime.prepare(filled)
         assert runtime.preflight(event, filled)
         assert not runtime.preflight(event, form('typed', 'Different'))
+
+
+def test_structural_creation_entities_are_containers():
+    from maestro.creation_workflow import creation_entity, is_container_entity
+
+    containers = ('category', 'folder', 'project', 'notebook', 'list', 'group',
+                  'account', 'tag', 'collection', 'workspace')
+    assert all(is_container_entity(entity) for entity in containers)
+    for label, expected in (('类别', 'category'), ('分类', 'category'), ('标签', 'tag')):
+        entity = creation_entity(f'创建{label}')
+        assert entity == expected
+        assert is_container_entity(entity)
+    assert not any(is_container_entity(entity)
+                   for entity in ('activity', 'note', 'reminder', 'task', 'timer', None))
+
+
+@pytest.mark.parametrize('function', ['save category', '保存类别'], ids=['english', 'localized'])
+def test_form_submit_entity_requires_a_safe_submit_and_an_available_non_search_field(function):
+    from maestro.creation_workflow import form_submit_entity
+
+    observed = page('editor', widget('apply_button', '', 'ImageButton', content_description='保存'),
+                    widget('category_name', '名称*', 'EditText'),
+                    widget('search_field', 'Search categories', 'EditText'),
+                    widget('cancel_button', 'Cancel'), widget('delete_button', '删除'))
+    submit, field, search, cancel, delete = snapshot_from_device('run', 0, observed).widgets
+    assert form_submit_entity(function, (submit, field, search), submit.widget_id) == 'category'
+    for widgets in ((submit,), (submit, search), (submit, search, replace(field, input_occluded=True))):
+        assert form_submit_entity(function, widgets, submit.widget_id) is None
+    for negative in (cancel, delete):
+        assert form_submit_entity(function, (submit, field, negative), negative.widget_id) is None
+
+
+@pytest.mark.parametrize('scenario', [('category', '类别')], indirect=True)
+@pytest.mark.parametrize('with_back', [True, False], ids=['toolbar-back', 'no-cancel'])
+def test_toolbar_creation_ignores_search_and_completes_with_optional_cancel(scenario, with_back):
+    from maestro.creation_workflow import _creation_form
+
+    runtime, backend, before, execute, read_trace, _ = scenario
+    back = widget('navigate_up', '', 'ImageButton', content_description='转到上一层级')
+    navigation = (back,) if with_back else ()
+
+    def toolbar_form(state, value='名称*', *, title='创建类别', extra=(), buttons=navigation):
+        return page(state, widget('title', title, 'TextView'),
+                    widget('category_name', value, 'EditText'),
+                    widget('search_field', 'Search categories', 'EditText'),
+                    widget('apply_button', '', 'ImageButton', content_description='保存'),
+                    *buttons, *extra)
+
+    duplicate_field = toolbar_form('duplicate', extra=(widget('second_name', '', 'EditText'),))
+    duplicate_cancel = toolbar_form('two-cancels', buttons=(back, widget('cancel_button', '取消')))
+    unrelated = toolbar_form('wrong-entity', title='创建任务')
+    for invalid in (duplicate_field, duplicate_cancel, unrelated):
+        with pytest.raises(ValueError):
+            _creation_form('category', snapshot_from_device(runtime.run_id, 1, invalid))
+
+    opened = toolbar_form('editor')
+    filled = toolbar_form('typed', 'Test Label')
+    saved = page('saved', *before.views, widget('category_result', 'Test Label', 'TextView'))
+    execute(before, opened, 'open-category')
+    progress = runtime.creation_progress
+    assert progress is not None, 'A toolbar editor with one non-search input should start creation'
+    assert progress.form.field.resource_id == 'example.app:id/category_name'
+    assert progress.form.submit.resource_id == 'example.app:id/apply_button'
+    if with_back:
+        assert progress.form.cancel.text == '转到上一层级'
+    else:
+        assert progress.form.cancel is None
+    assert execute(opened, filled, 'type-category').text == 'Test Label'
+    assert runtime.state.current_subgoal == f'click:{progress.form.submit.widget_id}'
+    event = execute(filled, saved, 'save-category')
+    assert event.get_views() == [filled.views[3]]
+
+    trace = read_trace()
+    assert [row['status'] for row in trace if row['event'] == 'goal_finished'] == ['PASS']
+    assert [row['action']['kind'] for row in trace if row['event'] == 'action_proposed'] == ['CLICK', 'TEXT', 'CLICK']
+    assert [request.role for request in backend.requests].count('data') == 1
+    assert not any(request.role == 'goal_oracle' for request in backend.requests)

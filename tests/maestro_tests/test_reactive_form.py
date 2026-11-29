@@ -54,6 +54,26 @@ def test_reactive_form_rejects_two_submit_controls():
     assert detect_reactive_form(snapshot(before, 0), snapshot(opened, 1)) is None
 
 
+def test_unlabeled_compound_submit_controls_must_be_positive_and_unambiguous():
+    from maestro.reactive_form import detect_reactive_form
+
+    before = snapshot(fixture.page(fingerprint='records'), 0)
+
+    def detect(*resources):
+        shown = fixture.page(
+            fixture.view('category_name', '', editable=True),
+            *(fixture.view(resource, '') for resource in resources), fingerprint='new-form',
+        )
+        return detect_reactive_form(before, snapshot(shown, 1))
+
+    assert detect('cancel_button') is None
+    assert detect('apply_button', 'save_button') is None
+    form = detect('apply_button')
+    assert form is not None
+    assert form.submit.resource_id == 'app:id/apply_button'
+    assert [field.resource_id for field in form.fields] == ['app:id/category_name']
+
+
 def test_reactive_form_requires_page_change_even_when_fields_appear():
     from maestro.reactive_form import detect_reactive_form
 
@@ -169,6 +189,102 @@ def test_main_editor_preflight_rejects_changed_confirmed_value(main_editor):
     changed = editor(filled.state_str, 'Different title', 'Sample description')
     assert not case.runtime.preflight(submit, changed)
     assert case.runtime._dispatch_block == 'reactive_form_changed'
+
+
+def test_compact_container_creation_falls_back_to_reactive_for_two_fields(scenario, monkeypatch):
+    case = scenario
+    before = fixture.page(fixture.view('new_category', 'Create category'), fingerprint='categories')
+    candidate = case.case.candidate(before, 'create-category', 'create category')
+    case.case.utg.maestro_route_costs = lambda: {1: 0}
+    case.backend.responses['planner_stage'] = {
+        'candidate_id': candidate.candidate_id, 'subgoals': [f'click:{candidate.target_widget_id}'],
+    }
+    assert case.case.select(candidate, current=before) == candidate
+    configure_data(case, monkeypatch, ('Work', 'For shared tasks'))
+
+    def form(fingerprint, name='', description=''):
+        title = dict(fixture.view('toolbar_title', '创建类别',
+                                  **{'class': 'android.widget.TextView'}), clickable=False)
+        return editor(fingerprint, name, description, extra=(title, fixture.view('cancel', 'Cancel')))
+
+    opened = form('category-form')
+    named = form('category-name-entered', 'Work')
+    filled = form('category-description-entered', 'Work', 'For shared tasks')
+    saved = fixture.page(
+        dict(fixture.view('category_row', 'Work', **{'class': 'android.widget.TextView'}), clickable=False),
+        fingerprint='category-saved', index=4,
+    )
+    assert execute(case, before, opened, 'open-category').view is before.views[0]
+
+    detected, = case.records('reactive_form_detected')
+    assert detected['field_count'] == 2
+    assert not case.records('goal_finished')
+    assert execute(case, opened, named, 'category-name').text == 'Work'
+    assert execute(case, named, filled, 'category-description').text == 'For shared tasks'
+    assert execute(case, filled, saved, 'category-submit').view['resource_id'] == 'app:id/save_details'
+    assessed, = case.records('goal_assessed')
+    assert (assessed['assessment']['status'], assessed['verdict_source']) == ('PASS', 'deterministic')
+    assert [row['status'] for row in case.records('goal_finished')] == ['PASS']
+    assert not [request for request in case.backend.requests if request.role == 'goal_oracle']
+
+
+@pytest.mark.parametrize('input_kind,submit_label', [('generate', ''), ('text', 'Save')])
+def test_arrival_planned_category_submit_is_assessed_without_goal_oracle(
+        scenario, monkeypatch, input_kind, submit_label):
+    case = scenario
+
+    def form(fingerprint, name='', description=''):
+        return fixture.page(
+            fixture.view('category_name', name, editable=True),
+            fixture.view('category_description', description, editable=True),
+            fixture.view('apply_button', submit_label), fingerprint=fingerprint, index=3,
+        )
+
+    opened = form('category-editor')
+    typed_name = form('category-name-entered', 'Work')
+    filled = form('category-description-entered', 'Work', 'Shared tasks')
+    saved = fixture.page(
+        dict(fixture.view('category_row', 'Work', **{'class': 'android.widget.TextView'}), clickable=False),
+        fingerprint='category-list', index=4,
+    )
+    candidate = case.case.candidate(opened, 'save-category', 'save category', widget=2)
+    name, description, submit = candidate.widgets
+    name_arg = 'category_name' if input_kind == 'generate' else 'Work'
+    case.backend.responses['planner_stage'] = {
+        'candidate_id': candidate.candidate_id, 'subgoals': [
+            f'{input_kind}:{name.widget_id}={name_arg}',
+            f'text:{description.widget_id}=Shared tasks',
+            f'click:{submit.widget_id}',
+        ],
+    }
+    if input_kind == 'generate':
+        case.backend.responses['data'] = {
+            'action': {'kind': 'TEXT', 'widget_id': name.widget_id, 'value': 'Work'},
+            'variable': {'name': name_arg, 'value': 'Work'},
+        }
+
+    def text_event(view, text):
+        return SimpleNamespace(view=view, text=text, get_views=lambda: [view])
+
+    monkeypatch.setattr('maestro.android_bridge._event_classes', lambda: (follow_up.Touch, text_event))
+    case.case.utg.maestro_route_costs = lambda: {3: 1}
+    assert case.case.select(candidate, current=case.origin) == candidate
+    assert case.runtime.state is None
+    event = execute(case, opened, typed_name, 'category-name')
+    assert (event.view['resource_id'], event.text) == ('app:id/category_name', 'Work')
+    assert case.runtime.goal_contract.kind == 'unsupported'
+    event = execute(case, typed_name, filled, 'category-description')
+    assert (event.view['resource_id'], event.text) == ('app:id/category_description', 'Shared tasks')
+    assert execute(case, filled, saved, 'category-submit').view is filled.views[2]
+    assert [row['assessment']['status'] for row in case.records('step_assessed')] == ['PASS'] * 3
+
+    assessed, = case.records('goal_assessed')
+    assert (assessed['assessment']['status'], assessed['verdict_source']) == ('PASS', 'deterministic')
+    assert [row['status'] for row in case.records('goal_finished')] == ['PASS']
+    assert [request.role for request in case.backend.requests] == [
+        'goal_selection', 'planner_stage', *(['data'] if input_kind == 'generate' else []),
+    ]
+    assert 'category' in case.runtime._verified_entities
 
 
 def test_follow_up_opens_reactive_form_with_remaining_parent_budget(scenario, monkeypatch):

@@ -352,6 +352,28 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - `_finish_goal` 保留既有 `navigation`（含 `is_navigation_function`、`open_view`、`tutorial_list`）的 `follow_up` 触发条件，并在第 1 步传入 `prefer_new_from_resource_ids=previous_resources`（前置页 `self.before` 的 `resource_id` 集合），使弹出菜单或局部面板中刚露出的入口优先于背景工具栏按钮。
    - 紧凑引导模式下，当单一单击的 `unsupported` 目标（如无文本的展开菜单按钮）经 `GoalAgent` 等验收判 `PASS`、页面 `page.state_id != self.before.state_id` 时，也触发 `_start_follow_up(...)` 并以 `exclude_resource_ids = previous_resources | ({anchor} if anchor else set())` 限定只点击本步新显露的安全业务控件；若该控件进一步打开可编辑表单，则由已有反应式表单闭环自动接力。
 
+## 前置容器创建优先、失真零分候选解封与工具栏多步表单闭环
+
+围绕“前置容器实体未落库导致记录/日程表单全部被拦截、§3.1 将未闭环功能过早标零、工具栏表单缺显式取消按钮且保存后缺确定性验收，以及 `select/choose` 打开独立选择器页误收尾 `UNKNOWN`”四类通用问题，严格在 MAESTRO §3.2 指导层新增以下四项通用契约（不改动 §3.1 原始探索底座，无 App 特化）：
+
+1. **全量候选池解封失真零分功能（`android_bridge.py`）**
+   - §3.1 `StateCluster` 会在任意单次裸点击后立即将对应功能的 `importance` 清零，导致尚未提交的多步表单（如 `save category` / `create category`）被误判为已测功能。
+   - 保持 `read_candidate_pool(..., include_all_clusters=False)` 与原版逻辑完全一致。当 `include_all_clusters=True` 时，统一通过 `cluster_function_names(cluster, ignore_importance=True)` 读取全量候选（`importance > 0` 仍按降序排在最前，随后附带 `importance == 0` 功能），并将默认 `per_cluster_limit` 从 `5` 放宽至 `10`（显式传入时按参数生效），交由 MAESTRO 自身的 `GuidanceEvidence`、`_verified_functions`、`_HISTORICAL_NAVIGATION_NOOP` 与 `stale_ephemeral_anchor` 控制过滤与排序。
+
+2. **前置容器创建与未提交表单提交候补机制（`creation_workflow.py`、`guidance_evidence.py`、`android_runtime.py`、`goal_selection.py`）**
+   - `creation_workflow.py` 新增通用结构容器判定 `is_container_entity(entity)`（覆盖 `category`、`folder`、`project`、`notebook`、`list`、`group`、`account`、`tag`、`collection`、`workspace` 及 `_ENTITIES` 对应中文实体名）以及开放表单提交判定 `form_submit_entity(function, widgets, target_widget_id)`（识别 `save/submit/confirm/create/add` + `<entity>` 的非负提交控件，且所在页面存在未遮挡非搜索可编辑 `TEXT` 控件）。
+   - `AndroidMaestroRuntime` 维护已成功落库实体的 `self._verified_entities: set[str]`。在 `_rank_guidance` 中为候选摘要标注 `open_form_submit`、`unverified_creation`（所属实体未在 `_verified_entities`、且非降权/消极/仅滚动/过期/缺失状态）与 `container_creation`（`unverified_creation` 且满足 `is_container_entity`）。
+   - 在 `guidance_shortlist`（`guidance_evidence.py`）中，当存在正 `coverage_score` 候选且 `ranked` 中存在尚未进入 `observed` 的 `unverified_creation` / `open_form_submit` 候选时，保留至多 `min(2, max(0, limit - 2))` 个槽位按 `(anchor_missing_state, anchor_missing_cluster, not container_creation, not open_form_submit, not current_page, route_actions, source_rank)` 选入最优创建/提交候选；同时将该两类候选纳入 `select(..., chain=True)` 的合格池与 `high_impact` 集合（仍遵守 `route_actions <= 3`）。
+   - `ModelGoalSelector.choose_guidance` 指令补充说明：当对应实体尚未验证落库时，优先考虑 `container_creation` 与 `open_form_submit` 以打通前置容器依赖。
+
+3. **工具栏表单、复合提交 ID 与多步表单确定性闭环验收（`creation_workflow.py`、`reactive_form.py`、`android_runtime.py`）**
+   - `CreationForm.cancel` 允许为 `Optional[WidgetSnapshot] = None`；`_CANCEL` 扩展至 `{'cancel', '取消', 'navigate up', 'back', '转到上一层级', '返回'}`，`len(cancels) == 0` 记为 `None`、`len(cancels) == 1` 正常冻结、`len(cancels) > 1` 仍报错；`_creation_form` 采集输入控件时排除搜索/筛选框后要求 `len(fields) == 1`。
+   - `reactive_form._is_submit_control` 在无可见文本且无负向词时，允许资源 ID 词元集合与 `_SUBMIT` 有交集（例如 `apply_button`、`save_button`、`action_done`）即识别为提交控件。
+   - 紧凑模式下：当 `begin_creation` 因字段布局不符合单框模板抛出 `ValueError` 时，在 `_finish_goal` 自动回退至 `detect_reactive_form(self.before, page)`；同时在 `_finish_goal` 询问 `GoalAgent` 之前增加 `_assess_planned_form_submit(page, evidence)`，对 `kind == 'unsupported'`、前缀全部为确认写入的 `TEXT` 步骤且末尾点击 `_is_submit_control` 的到达期多步计划，只要表单输入框全部关闭且界面可见任意非空确认文本即确定性判 `PASS`（并登记实体至 `_verified_entities`）。
+
+4. **`select/choose` 打开独立选择器页的 `GoalAgent` 与 `follow_up` 回退（`android_runtime.py`）**
+   - 紧凑模式下 `_supports_goal_agent()` 允许非导航的 `contract.kind == 'target_selected'` 保留前后观测。当确定性 `evaluate_goal` 对该目标判 `UNKNOWN`、页面确实发生切换且原 `target_widget_id` 已不在新页面上（说明点击打开了独立选择器页面而非同按钮置 `selected`）时，自动回退 `_ask_goal_agent` 裁决，并在判 `PASS` 后沿用新显露控件规则启动 `_start_follow_up`。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

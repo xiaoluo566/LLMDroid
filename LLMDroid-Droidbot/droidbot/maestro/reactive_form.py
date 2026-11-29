@@ -46,7 +46,7 @@ def _is_submit_control(widget):
     tokens = set(label.split() + tail.split())
     if label in _NEGATIVE or tokens & _NEGATIVE:
         return False
-    return label in _SUBMIT or (not label and tail in _SUBMIT)
+    return label in _SUBMIT or (not label and bool(tokens & _SUBMIT))
 
 
 def _find(page, widget):

@@ -489,8 +489,28 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
     first_entry = next((item for item in ranked if item[1]['first_entry']), None)
     observed = [(c, s) for c, s in ranked if s['coverage_score'] > 0]
     chosen, reserved = [], None
+    creation_slots = []
     if observed:
-        if limit > 1:
+        creation_pool = [
+            item for item in ranked
+            if item not in observed and (
+                item[1].get('unverified_creation') or item[1].get('open_form_submit')
+            )
+        ]
+        creation_budget = min(2, max(0, limit - 2), len(creation_pool))
+        if creation_budget > 0:
+            creation_pool.sort(key=lambda item: (
+                bool(item[1].get('anchor_missing_state')),
+                bool(item[1].get('anchor_missing_cluster')),
+                not bool(item[1].get('container_creation')),
+                not bool(item[1].get('open_form_submit')),
+                not bool(item[1].get('current_page')),
+                item[1]['route_actions'],
+                item[1]['source_rank'],
+            ))
+            creation_slots = creation_pool[:creation_budget]
+            limit -= len(creation_slots)
+        elif limit > 1:
             reserved = _comparison_candidate(ranked, observed)
             if reserved is not None:
                 limit -= 1
@@ -510,7 +530,9 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
                 limit -= 1
         if any(s['exploration_priority'] <= 2 for _, s in ranked):
             ranked = [(c, s) for c, s in ranked
-                      if s['exploration_priority'] <= 2 or s.get('unreached_navigation')]
+                      if s['exploration_priority'] <= 2 or s.get('unreached_navigation')
+                      or s.get('container_creation') or s.get('open_form_submit')
+                      or s.get('unverified_creation')]
         if first_entry is not None and limit > 0:
             ranked.remove(first_entry)
             chosen.append(first_entry)
@@ -543,6 +565,8 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False):
             chosen.insert(0, reserved)
         else:
             chosen.append(reserved)
+    if creation_slots:
+        chosen.extend(creation_slots)
     chosen.sort(key=lambda item: _shortlist_tier(
         item[0], item[1],
         unreached_first=bool(stagnant and not observed and item[1].get('unreached_navigation', False)),

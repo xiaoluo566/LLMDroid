@@ -246,6 +246,74 @@ class TestGuidanceFollowUp:
         skipped, = self.records('follow_up_skipped')
         assert skipped['parent_goal_id'] == parent['goal_id']
 
+    def test_target_selected_uses_goal_agent_only_for_separate_picker(self, monkeypatch):
+        from maestro.decision_backend import ModelResponse
+
+        background = fixture.view('alpha_toolbar', 'Display settings')
+        target = fixture.view('export_category', 'Export category', selected=False)
+        status = dict(fixture.view('export_status', 'Ready', **{'class': 'android.widget.TextView'}),
+                      clickable=False)
+        before = native_page('export', 'export', target, background, status, index=1)
+        same_page = native_page(
+            'export', 'export', dict(target), dict(background),
+            dict(status, text='Choose an export category'), index=1,
+        )
+        option = fixture.view('work_option', 'Work')
+        picker = native_page('category-picker', 'picker', dict(background), option,
+                             fixture.view('home_option', 'Home'), index=2)
+        candidate = self.case.candidate(before, 'export-category', 'select export category')
+        self.case.utg.maestro_route_costs = lambda: {1: 0}
+        self.backend.responses['planner_stage'] = {
+            'candidate_id': candidate.candidate_id, 'subgoals': [f'click:{candidate.target_widget_id}'],
+        }
+        monkeypatch.setattr('maestro.android_bridge._event_classes', lambda: (Touch, None))
+        complete = self.backend.complete
+
+        def respond(request):
+            if request.role != 'goal_oracle':
+                return complete(request)
+            self.backend.requests.append(request)
+            facts = request.payload['observations'][-1]['after']
+            work, = [fact for fact in facts if fact['resource_id'] == 'app:id/work_option']
+            assert work['change'] == 'added' and not work['present_at_goal_start']
+            return ModelResponse(request.request_id, {
+                'status': 'PASS', 'reason': 'The separate export category picker is open',
+                'evidence_ids': [work['id']], 'recapture': False,
+            })
+
+        monkeypatch.setattr(self.backend, 'complete', respond)
+
+        def click_then_report(destination, tag):
+            assert self.case.select(candidate, current=before) == candidate
+            assert self.runtime._guidance_budget is not None
+            click = self.runtime.prepare(before)
+            assert click is not None and click.view is target
+            assert self.runtime.goal_contract.kind == 'target_selected'
+            assert self.runtime.preflight(click, before)
+            self.report(click, before, destination, tag)
+
+        # The status changes on the same page, so the click is observed without
+        # making the original target selected or removing it.
+        click_then_report(same_page, 'same-export-page')
+        assert self.records('step_assessed')[-1]['assessment']['status'] == 'PASS'
+        assert self.records('goal_assessed')[-1]['assessment']['status'] == 'UNKNOWN'
+        assert [row['status'] for row in self.records('goal_finished')] == ['UNKNOWN']
+        assert not [request for request in self.backend.requests if request.role == 'goal_oracle']
+        assert self.runtime.prepare(same_page) is None
+
+        click_then_report(picker, 'picker-opened')
+        assessed = self.records('goal_assessed')[-1]
+        assert (assessed['assessment']['status'], assessed['verdict_source']) == ('PASS', 'model')
+        assert [row['status'] for row in self.records('goal_finished')] == ['UNKNOWN', 'PASS']
+        assert len([request for request in self.backend.requests if request.role == 'goal_oracle']) == 1
+
+        planned, = self.records('follow_up_planned')
+        assert planned['state_id'] == picker.state_str
+        assert planned['target']['resource_id'] in {'app:id/home_option', 'app:id/work_option'}
+        child = self.runtime.prepare(picker)
+        assert child is not None and child.view['resource_id'] == planned['target']['resource_id']
+        assert self.runtime.preflight(child, picker)
+
     def test_first_entry_discovers_real_untried_control_after_parent_pass(self, monkeypatch):
         parent = self.select(monkeypatch, first_entry=True)
         destination = self.destination('actual', fixture.view('add_note', 'Add note'))

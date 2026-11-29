@@ -14,7 +14,8 @@ from .android_oracle import AndroidOracle, ModelAndroidOracle, assess, propose_r
 from .arrival_bridge import MAX_ARRIVAL_BRIDGE_STEPS, ArrivalBridgePlanner
 from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_observation
 from .creation_workflow import (assess_creation, begin_creation, creation_entity,
-                                creation_stage_ready, plan_submission, shows_creation_title)
+                                creation_stage_ready, form_submit_entity, is_container_entity,
+                                plan_submission, shows_creation_title)
 from .goal_agent import GoalObservation, ModelGoalOracle
 from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, _is_timeout_error, bound_single_step,
                              candidate_is_already_satisfied, deduplicate_candidates,
@@ -31,8 +32,8 @@ from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
 from .visual_evidence import inspect_tutorial_overlay
 from .model_data import ModelDataAgent
 from .planner import FixedGoalPlanner
-from .reactive_form import (advance_reactive_form, assess_reactive_form, begin_reactive_form,
-                            detect_reactive_form, reactive_form_ready)
+from .reactive_form import (_is_submit_control, advance_reactive_form, assess_reactive_form,
+                            begin_reactive_form, detect_reactive_form, reactive_form_ready)
 from .schemas import (ActionKind, ActionProposal, Budget, DecisionKind, ExecutionRecord,
                       GoalSpec, GoalState, GoalStatus, PageSnapshot, WidgetSnapshot)
 from .session import create_goal_state
@@ -133,6 +134,8 @@ class AndroidRuntime:
         self._failed_guidance_routes = frozenset()
         self._recent_failed_guidance_routes = frozenset()
         self._verified_functions = frozenset()
+        self._verified_entities = set()
+        self._planned_form_passed = False
         self._unavailable_targets = {}
         self._arrival_bridge_steps = 0
         self._arrival_bridge_attempted = frozenset()
@@ -141,6 +144,7 @@ class AndroidRuntime:
         self.creation_progress = None
         self.reactive_form_progress = None
         self._reactive_form_parent_goal_id = None
+        self._planned_form_passed = False
         self.visual_evidence = None
         self._window_goals_completed = 0
         self._window_chain_used = False
@@ -257,6 +261,9 @@ class AndroidRuntime:
                     and (summaries[c.candidate_id]['coverage_score'] > 0
                          or summaries[c.candidate_id]['first_entry']
                          or summaries[c.candidate_id]['unreached_navigation']
+                         or summaries[c.candidate_id]['container_creation']
+                         or summaries[c.candidate_id]['open_form_submit']
+                         or summaries[c.candidate_id]['unverified_creation']
                          or summaries[c.candidate_id]['low_visit_cluster'])
                 )
                 if self._destination_has_fresh_work(current, page, stagnant, clusters):
@@ -268,7 +275,10 @@ class AndroidRuntime:
                     c for c in candidates
                     if (summaries[c.candidate_id]['coverage_score'] > 0
                         or summaries[c.candidate_id]['first_entry']
-                        or summaries[c.candidate_id]['unreached_navigation'])
+                        or summaries[c.candidate_id]['unreached_navigation']
+                        or summaries[c.candidate_id]['container_creation']
+                        or summaries[c.candidate_id]['open_form_submit']
+                        or summaries[c.candidate_id]['unverified_creation'])
                 )
                 if high_impact:
                     candidates = high_impact
@@ -422,6 +432,19 @@ class AndroidRuntime:
             )
             is_dismiss = dismiss_action(candidate.function, anchor.resource_id)
             in_stagnant = candidate.target_cluster_id in stagnant
+            entity = creation_entity(candidate.function)
+            submit_entity = form_submit_entity(candidate.function, candidate.widgets, candidate.target_widget_id)
+            open_form_submit = bool(
+                submit_entity and submit_entity not in self._verified_entities
+                and not deprioritized and not is_dismiss and not scroll_only
+                and not stale_anchor and not anchor_missing_state
+            )
+            unverified_creation = bool(
+                entity and entity not in self._verified_entities
+                and not deprioritized and not is_dismiss and not scroll_only
+                and not stale_anchor and not anchor_missing_state
+            )
+            container_creation = bool(unverified_creation and is_container_entity(entity))
             visits = cluster_counts.get(candidate.target_cluster_id)
             low_visit = bool(
                 visits is not None and visits <= 3
@@ -453,6 +476,9 @@ class AndroidRuntime:
                 'low_visit_cluster': low_visit,
                 'scroll_only': scroll_only,
                 'dismiss_action': is_dismiss,
+                'open_form_submit': open_form_submit,
+                'unverified_creation': unverified_creation,
+                'container_creation': container_creation,
                 'follow_up_actions': [{'kind': action.kind.value, 'resource_id': action.resource_id,
                                        'label': action.label} for action in follow_up],
                 'anchor': {'id': anchor.widget_id, 'type': anchor.widget_type,
@@ -529,6 +555,7 @@ class AndroidRuntime:
         self.creation_progress = None
         self.reactive_form_progress = None
         self._reactive_form_parent_goal_id = None
+        self._planned_form_passed = False
         self.visual_evidence = None
         self.canary_goals += 1
         self.passed = []
@@ -703,6 +730,7 @@ class AndroidRuntime:
         self.candidate, self.goal_contract = None, None
         self.filter_progress, self.creation_progress = None, None
         self.reactive_form_progress, self.visual_evidence = None, None
+        self._planned_form_passed = False
         self.goal_observations = ()
         self.canary_finished = self.canary and self.canary_goals >= self.max_canary_goals
         if self.canary and not self.canary_finished:
@@ -713,6 +741,13 @@ class AndroidRuntime:
             raise ValueError('Goal PASS requires a verified goal assessment')
         if status == 'PASS' and self.candidate is not None:
             self._verified_functions |= {verification_key(self.candidate)}
+            if (self.creation_progress is not None or self.reactive_form_progress is not None
+                    or self._planned_form_passed):
+                entity = (creation_entity(self.candidate.function)
+                          or form_submit_entity(self.candidate.function, self.candidate.widgets,
+                                                self.candidate.target_widget_id))
+                if entity:
+                    self._verified_entities.add(entity)
             if self._guidance_budget is not None:
                 self._guidance_excluded |= {verification_key(self.candidate)}
                 self._window_goals_completed += 1
@@ -1011,8 +1046,12 @@ class AndroidRuntime:
 
     def _supports_goal_agent(self):
         contract = self.goal_contract
-        return bool(contract and (contract.kind == 'open_view' or
-                    (contract.kind == 'unsupported' and contract.reason == NO_GOAL_RULE)))
+        return bool(contract and (
+            contract.kind == 'open_view'
+            or (contract.kind == 'unsupported' and contract.reason == NO_GOAL_RULE)
+            or (self._guidance_budget is not None and contract.kind == 'target_selected'
+                and not is_navigation_function(contract.function))
+        ))
 
     def _retain_goal_observation(self, action, record, page, evidence, event_ref, log):
         if log.from_state.state_str != self.before.state_id:
@@ -1054,11 +1093,26 @@ class AndroidRuntime:
             if reactive is not None:
                 self._start_reactive_form(reactive, page, evidence)
                 return
-        verdict = evaluate_goal(self.goal_contract, self.state, page, evidence,
-                                visual_evidence=self.visual_evidence)
-        source = 'deterministic'
-        if verdict.status == 'UNKNOWN' and self._supports_goal_agent():
-            verdict, source = self._ask_goal_agent(verdict, device)
+        verdict = self._assess_planned_form_submit(page, evidence)
+        if verdict is not None:
+            self._planned_form_passed = True
+            source = 'deterministic'
+        else:
+            verdict = evaluate_goal(self.goal_contract, self.state, page, evidence,
+                                    visual_evidence=self.visual_evidence)
+            source = 'deterministic'
+            picker_opened = bool(
+                self._guidance_budget is not None
+                and self.goal_contract.kind == 'target_selected'
+                and not is_navigation_function(self.goal_contract.function)
+                and self.before is not None and page.state_id != self.before.state_id
+                and not any(widget.widget_id == self.goal_contract.target_widget_id
+                            for widget in page.widgets)
+            )
+            if verdict.status == 'UNKNOWN' and (
+                    picker_opened if self.goal_contract.kind == 'target_selected'
+                    else self._supports_goal_agent()):
+                verdict, source = self._ask_goal_agent(verdict, device)
         self.write('Oracle', 'goal_assessed', assessment=asdict(verdict), verdict_source=source)
         if verdict.status == 'PASS':
             self.state = apply_goal_assessment(self.state, verdict)
@@ -1070,9 +1124,12 @@ class AndroidRuntime:
             and ((self.candidate is not None and is_navigation_function(self.candidate.function))
                  or self.goal_contract.kind in {'open_view', 'tutorial_list'})
         )
-        single_unsupported_click = (
+        single_revealed_click = (
             self._guidance_budget is not None
-            and self.goal_contract.kind == 'unsupported'
+            and (self.goal_contract.kind == 'unsupported' or (
+                self.goal_contract.kind == 'target_selected'
+                and not is_navigation_function(self.goal_contract.function)
+            ))
             and len(self.state.subgoals) == 1
             and self.state.subgoals[0] == f'click:{self.goal_contract.target_widget_id}'
             and self.state.last_action is not None
@@ -1084,7 +1141,7 @@ class AndroidRuntime:
         previous_resources = ({widget.resource_id for widget in self.before.widgets if widget.resource_id}
                               if self.before is not None else set())
         self.finish(verdict.status, verdict.reason)
-        if verdict.status == 'PASS' and (navigation or single_unsupported_click):
+        if verdict.status == 'PASS' and (navigation or single_revealed_click):
             exclude_resources = (
                 ((anchor,) if anchor else ())
                 if navigation else tuple(previous_resources | ({anchor} if anchor else set()))
@@ -1096,6 +1153,48 @@ class AndroidRuntime:
                 exclude_widget_ids=(anchor_widget,) if anchor_widget else (),
                 prefer_new_from_resource_ids=previous_resources if navigation else None,
             )
+
+    def _assess_planned_form_submit(self, page, evidence):
+        """Deterministically verify arrival-planned multi-step TEXT... + submit CLICK goals."""
+        action = self.state.last_action
+        if (self._guidance_budget is None or self.goal_contract is None
+                or self.goal_contract.kind != 'unsupported'
+                or len(self.state.subgoals) < 2 or self.before is None
+                or action is None or action.kind != ActionKind.CLICK or not evidence):
+            return None
+        try:
+            final_kind, final_widget_id = step_binding(self.state.subgoals[-1])
+        except ValueError:
+            return None
+        if final_kind != ActionKind.CLICK or final_widget_id != action.widget_id:
+            return None
+        submit = next((w for w in self.before.widgets if w.widget_id == final_widget_id), None)
+        if submit is None or not _is_submit_control(submit):
+            return None
+        edited_ids, confirmed_texts = set(), set()
+        for step in self.state.subgoals[:-1]:
+            try:
+                step_kind, widget_id = step_binding(step)
+            except ValueError:
+                return None
+            if step_kind != ActionKind.TEXT:
+                return None
+            raw = step.partition('=')[2]
+            value = raw if step.startswith('text:') else self.state.get_variable(raw)
+            if not isinstance(value, str) or not value.strip():
+                return None
+            edited_ids.add(widget_id)
+            confirmed_texts.add(value.strip())
+        if any(widget.widget_id in edited_ids for widget in page.widgets):
+            return None
+        if not any(widget.widget_type in {'label', 'button', 'clickable'} and not widget.input_occluded
+                   and widget.text.strip() in confirmed_texts for widget in page.widgets):
+            return None
+        return GoalAssessment(
+            self.run_id, self.state.goal_id, self.state.state_version, action.action_id,
+            'PASS', 'The multi-step form closed and the confirmed input value appeared after saving',
+            (evidence,),
+        )
 
     def _start_reactive_form(self, form, page, evidence):
         self.reactive_form_progress, self.state = begin_reactive_form(form, self.state, page, evidence)
@@ -1203,6 +1302,13 @@ class AndroidRuntime:
                 self.creation_progress, self.state = plan_submission(progress, self.state, page, evidence)
                 phase = 'creation_submit'
         except ValueError as error:
+            if (progress is None and self._guidance_budget is not None
+                    and self.before is not None and self.before.state_id != page.state_id
+                    and self.state.budget.events_left >= 2 and self.state.budget.model_calls_left >= 1):
+                reactive = detect_reactive_form(self.before, page)
+                if reactive is not None:
+                    self._start_reactive_form(reactive, page, evidence)
+                    return
             self.finish('UNKNOWN', str(error))
             return
         self.write('Planner', 'stage_planned', phase=phase, steps=self.state.subgoals,

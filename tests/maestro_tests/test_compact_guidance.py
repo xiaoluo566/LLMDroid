@@ -633,3 +633,157 @@ class TestCompactGuidance:
             assert self.runtime._request_goal_verdict(False) is result
         assert assess.call_count == 2
         assert any(row['event'] == 'goal_verdict_timeout_retry' for row in self.case.trace())
+
+    @pytest.mark.parametrize('limit,creation_count', [(3, 1), (4, 2), (5, 2)])
+    def test_shortlist_reserves_bounded_slots_for_creation_and_form_submission(self, limit, creation_count):
+        from maestro.guidance_evidence import guidance_shortlist
+
+        observed = tuple(self.candidate(i, f'report_{i}', f'open report {i}')[0] for i in range(1, 7))
+        note, _ = self.candidate(7, 'new_note', 'create note')
+        category, _ = self.candidate(8, 'new_category', 'create category')
+        submit, _ = self.candidate(9, 'save_category', 'save category')
+        candidates = (*observed, note, category, submit)
+        summaries = {
+            c.candidate_id: {
+                'first_entry': False, 'goal_verified': False, 'recent_route_failure': False,
+                'coverage_score': 1 if c in observed else 0,
+                'exploration_priority': 1 if c in observed else 3,
+                'navigation_no_transition_origins': 0, 'source_rank': rank,
+                'route_actions': 0 if c is note else 2,
+                'current_page': c is note,
+                'unverified_creation': c in (note, category),
+                'container_creation': c is category, 'open_form_submit': c is submit,
+            } for rank, c in enumerate(candidates, 1)
+        }
+
+        def shortlist(pool, size):
+            return [c for c, _ in guidance_shortlist(pool, summaries, limit=size)]
+
+        assert shortlist(observed, limit) == list(observed[:limit])
+        assert shortlist(candidates, 2) == list(observed[:2])
+        offered = shortlist(candidates, limit)
+        assert len(offered) == limit
+        assert [c for c in offered if c not in observed] == [category, submit][:creation_count]
+        assert len({c.candidate_id for c in offered if c in observed}) == limit - creation_count
+
+    def test_rank_guidance_clears_unverified_category_after_verified_creation(self, monkeypatch):
+        import json
+        from maestro.decision_backend import ModelResponse
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        category, before = self.candidate(1, 'new_category', 'create category', fingerprint='categories')
+        alias, _ = self.candidate(5, 'other_category_entry', 'create category')
+        note, _ = self.candidate(6, 'new_note', 'create note')
+        closed, _ = self.candidate(7, 'save_outside_form', 'save category')
+        self.utg.maestro_route_costs = lambda: {i: 1 for i in (1, 4, 5, 6, 7)}
+
+        def creation_page(fingerprint, value):
+            title = dict(fixture.view('title', 'Create category'), clickable=False)
+            return fixture.page(title, fixture.view('name', value, editable=True),
+                                fixture.view('save', 'Save'), fixture.view('cancel', 'Cancel'),
+                                fingerprint=fingerprint, index=4)
+
+        opened = creation_page('category-editor', '')
+        filled = creation_page('category-filled', 'Trips')
+        submit = self.case.candidate(opened, 'c4', 'save category', widget=2)
+        candidates = (alias, note, submit, closed)
+        evidence = {c.candidate_id: GuidanceEvidence('untried') for c in candidates}
+        source_ranks = {c.candidate_id: n for n, c in enumerate(candidates, 1)}
+
+        def rank():
+            return self.runtime._rank_guidance(candidates, None, None, self.utg.maestro_route_costs(),
+                                               source_ranks, evidence)[1]
+
+        prior = rank()
+        self.backend.responses['goal_selection'] = {'candidate_id': category.candidate_id}
+        self.backend.responses['planner_stage'] = {
+            'candidate_id': category.candidate_id, 'subgoals': [f'click:{category.target_widget_id}'],
+        }
+        complete = self.backend.complete
+
+        def respond(request):
+            if request.role != 'data':
+                return complete(request)
+            self.backend.requests.append(request)
+            field, name = request.payload['current_subgoal'].removeprefix('generate:').split('=')
+            return ModelResponse(request.request_id, {
+                'variable': {'name': name, 'value': 'Trips'},
+                'action': {'kind': 'TEXT', 'widget_id': field, 'value': 'Trips'},
+            })
+
+        def text_event(view, text):
+            return SimpleNamespace(get_views=lambda: [view], text=text)
+
+        monkeypatch.setattr(self.backend, 'complete', respond)
+        monkeypatch.setattr('maestro.android_bridge._event_classes',
+                            lambda: (lambda view: SimpleNamespace(get_views=lambda: [view]), text_event))
+        assert self.select((category,), before) == category
+        event_dir = self.case.output / 'events'
+        event_dir.mkdir()
+        result = fixture.page(dict(fixture.view('saved_category', 'Trips'), clickable=False),
+                              fingerprint='categories-saved', index=8)
+        for start, end, tag in ((before, opened, 'open'), (opened, filled, 'type'), (filled, result, 'save')):
+            event = self.runtime.prepare(start)
+            assert event is not None and self.runtime.preflight(event, start)
+            (event_dir / f'event_{tag}.json').write_text(
+                json.dumps({'start_state': start.state_str, 'stop_state': end.state_str}), encoding='utf-8')
+            self.runtime.on_event_result(event, SimpleNamespace(
+                from_state=start, to_state=end, tag=tag, dispatched=True, device=None))
+        assert [row['status'] for row in self.case.trace() if row['event'] == 'goal_finished'] == ['PASS']
+        after = rank()
+
+        assert prior[alias.candidate_id]['unverified_creation'] is True
+        assert prior[alias.candidate_id]['container_creation'] is True
+        assert prior[note.candidate_id]['unverified_creation'] is True
+        assert prior[note.candidate_id]['container_creation'] is False
+        assert prior[submit.candidate_id]['open_form_submit'] is True
+        assert prior[closed.candidate_id]['open_form_submit'] is False
+        assert 'category' in self.runtime._verified_entities
+        assert after[alias.candidate_id]['unverified_creation'] is False
+        assert after[alias.candidate_id]['container_creation'] is False
+        assert after[note.candidate_id]['unverified_creation'] is True
+
+    @pytest.mark.parametrize('function,flag', [('create category', 'container_creation'),
+                                             ('save category', 'open_form_submit')])
+    def test_chain_includes_zero_coverage_creation_and_form_submission(self, function, flag):
+        from maestro.guidance_evidence import GuidanceEvidence
+
+        primary, live = self.candidate(1, 'primary', 'navigate to Primary')
+        self.backend.responses['goal_selection'] = {'candidate_id': primary.candidate_id}
+        self.utg.maestro_route_costs = lambda: {2: 3, 3: 1}
+        assert self.select((primary,), live) == primary
+        self.runtime.state = self.runtime.state._updated(status=GoalStatus.PASS)
+        self.runtime.finish('PASS', 'verified primary')
+        assert self.runtime.claim_window_chain()
+
+        widgets = ((fixture.view('create_category', 'Create category'),) if function.startswith('create')
+                   else (fixture.view('apply_button', 'Save'), fixture.view('name', '', editable=True)))
+        source = fixture.page(*widgets, index=2, fingerprint='category')
+        business = self.case.candidate(source, 'business', function, cluster='2')
+        other_page = fixture.page(fixture.view('details', 'Details'), index=3, fingerprint='details')
+        local = self.case.candidate(other_page, 'local', 'open details', cluster='3')
+        self.utg.clusters = (*self.utg.clusters, SimpleNamespace(get_id=lambda: 3, get_states=lambda: (other_page,)))
+        pool = CandidatePool((), (local, business))
+        evidence = {c.candidate_id: GuidanceEvidence('untried') for c in pool.candidates}
+        self.backend.responses['goal_selection'] = {'candidate_id': business.candidate_id}
+
+        with patch('maestro.android_runtime.read_candidate_pool', return_value=pool), \
+             patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            selected = self.runtime.select(self.utg, current_state=live, chain=True)
+
+        offered = self.backend.requests[-1].payload['candidates']
+        assert [row['candidate_id'] for row in offered] == [business.candidate_id]
+        assert offered[0][flag] is True
+        assert (offered[0]['route_actions'], offered[0]['coverage_score']) == (3, 0)
+        assert selected == business
+        assert [row['candidate_id'] for row in self.case.trace() if row['event'] == 'window_chain_started'] == [
+            business.candidate_id,
+        ]
+
+    def test_choose_guidance_describes_creation_and_open_form_submission(self):
+        candidate, live = self.candidate(1, 'details', 'open details')
+        self.utg.maestro_route_costs = lambda: {1: 0}
+        self.backend.responses['goal_selection'] = {'candidate_id': candidate.candidate_id}
+        assert self.select((candidate,), live) == candidate
+        instruction = self.backend.requests[-1].payload['instruction']
+        assert all(flag in instruction for flag in ('container_creation', 'open_form_submit'))
