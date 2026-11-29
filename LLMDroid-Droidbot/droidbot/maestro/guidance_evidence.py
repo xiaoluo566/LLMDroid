@@ -5,7 +5,7 @@ import re
 
 from .android_arrival import anchor_problem, candidate_origin
 from .android_bridge import (
-    _NATIVE_ACTIONS, _ancestor_ids, _declared_actions, _native_events_by_view,
+    _NATIVE_ACTIONS, _ancestor_ids, _declared_actions, _descendant_label, _native_events_by_view,
     _package_name, _text, _widget_bindings, _widget_kind,
 )
 from .goal_selection import (bound_single_step, is_navigation_function, navigation_action_key,
@@ -33,8 +33,10 @@ _CONTAINER_SUFFIXES = {'container', 'layout', 'view', 'wrapper', 'scrim', 'backd
 _DISMISS_ACTION = re.compile(
     r'^(?:(?:cancel|dismiss|close|ignore|decline|defer)\b'
     r'|skip\s+(?:onboarding|tutorial|intro|welcome|sign[\s-]?in|login|setup)\b'
-    r'|continue\s+without\b|not\s+now\b|maybe\s+later\b|i[\'\u2019]?ll\s+think\s+about\s+it\b|stay\s+logged\s+in\b'
-    r'|(?:go|navigate|return|move)\s+back\b|(?:back|return)\s+to\s+previous\b|navigate\s+up\b'
+    r'|continue\s+without\b|not\s+now\b|(?:maybe|consider\s+it|remind\s+me)\s+later\b'
+    r'|i[\'\u2019]?ll\s+think\s+about\s+it\b|stay\s+(?:logged|signed)\s+in\b'
+    r'|(?:go|navigate|return|move|back)\s+to\s+previous\b|(?:go|navigate|return|move)\s+back\b'
+    r'|navigate\s+up\b'
     r'|取消|关闭|忽略|拒绝|跳过|稍后再说|暂不|返回上一[级层]?|返回$|转到上一层级)',
     re.I,
 )
@@ -261,10 +263,72 @@ def _furniture(view):
             or _control_name(_text(view, 'class').rpartition('.')[2]) in _FURNITURE_GROUPS)
 
 
+def _resolved_view_label(view, views_by_id):
+    label = _text(view, 'text')
+    if not view.get('editable'):
+        label = label or _text(view, 'content_description') or _descendant_label(view, views_by_id)
+    return label
+
+
+def _labeled_family_action(state, widget, view, kind, views_by_id):
+    if (state is None or view is None or kind != ActionKind.CLICK
+            or not re.fullmatch(r'w[0-9a-f]+', widget.widget_id or '')):
+        return None
+    family = getattr(state, 'structure_str', None)
+    if not family or not view.get('visible') or view.get('password') or view.get('is_password'):
+        return None
+    package = _package_name(state)
+    if view.get('package') not in (None, '', package):
+        return None
+    resource = view.get('resource_id') or ''
+    if ':id/' in resource and resource.partition(':id/')[0] not in (package, 'android'):
+        return None
+    label = ' '.join((widget.text or _resolved_view_label(view, views_by_id)).split())
+    normalized = _control_name(label)
+    if not label or normalized in _GENERIC_NAMES or not any(char.isalpha() for char in normalized):
+        return None
+    return ('labeled', state.foreground_activity, family, resource, view.get('class'),
+            kind, ' '.join(label.split()).casefold())
+
+
+def _unique_family_action(state, page, views_by_id):
+    """Return widget_id -> view for live single-click controls that hold unique native identity."""
+    if state is None or page is None or page.state_id != state.state_str:
+        return {}
+    events = _native_events_by_view(state) or {}
+    package = _package_name(state)
+    try:
+        bindings = tuple(_widget_bindings(state, live=True))
+    except OSError:
+        return {}
+    resource_counts = Counter(view.get('resource_id') for view in state.views
+                              if view.get('visible') and view.get('resource_id'))
+    live = {}
+    for widget, view in bindings:
+        if not re.fullmatch(r'w[0-9a-f]+', widget.widget_id):
+            continue
+        if (ActionKind.CLICK not in events.get(id(view), {})
+                or ActionKind.CLICK not in _declared_actions(view)):
+            continue
+        resource = widget.resource_id or ''
+        if resource:
+            if not resource.startswith(f'{package}:id/'):
+                continue
+            if resource_counts[resource] == 1 and _family_action(state, view, ActionKind.CLICK):
+                live[widget.widget_id] = view
+                continue
+        if _labeled_family_action(state, widget, view, ActionKind.CLICK, views_by_id) is not None:
+            live[widget.widget_id] = view
+    return live
+
+
 def _follow_up(state, widget, view, kind, views_by_id):
-    resource = widget.resource_id
-    package, _, identifier = (resource or '').partition(':id/')
-    if not (package and identifier and package == _package_name(state)):
+    resource = widget.resource_id or ''
+    package, _, identifier = resource.partition(':id/')
+    app_package = _package_name(state)
+    if resource and not (package and identifier and package == app_package):
+        return None
+    if not resource and view.get('package') not in (None, '', app_package):
         return None
     name = _resource_name(view)
     if (name in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(name) or _furniture(view)
@@ -284,6 +348,8 @@ def _follow_up(state, widget, view, kind, views_by_id):
         return None
     if normalized_label in _GENERIC_NAMES or not any(char.isalpha() for char in normalized_label):
         label = ''
+    if not resource and not label:
+        return None
     if not label and (name in _GENERIC_NAMES or name.rsplit(' ', 1)[-1] in _CONTAINER_SUFFIXES
                       or not any(char.isalpha() for char in name)):
         return None
@@ -298,22 +364,31 @@ def _destination_actions(state, attempted):
         return None, {}
     native = _native_events_by_view(state)
     views_by_id = {view['temp_id']: view for view in state.views if type(view.get('temp_id')) is int}
+    resource_counts = Counter(view.get('resource_id') for view in state.views
+                              if view.get('visible') and view.get('resource_id'))
     raw_actions, named_actions = set(), {}
     for widget, view in bindings:
-        untried = {key for kind in _declared_actions(view).intersection(widget.allowed_actions)
-                   if (key := _family_action(state, view, kind)) and key not in attempted}
+        declared = _declared_actions(view).intersection(widget.allowed_actions)
+        singleton_resource = bool(widget.resource_id and resource_counts[widget.resource_id] == 1)
+        untried = {key for kind in declared
+                   if (key := (_family_action(state, view, kind) if singleton_resource
+                               else _labeled_family_action(state, widget, view, kind, views_by_id)))
+                   and key not in attempted}
         raw_actions.update(untried)
         if native is None:
             continue
-        kinds = {key[-1] for key in untried}.intersection(native.get(id(view), ()))
+        kinds = {key[5] if len(key) == 7 and key[0] == 'labeled' else key[-1]
+                 for key in untried}.intersection(native.get(id(view), ()))
         kind = ActionKind.TEXT if view.get('editable') else ActionKind.CLICK
         if kind not in kinds or (example := _follow_up(state, widget, view, kind, views_by_id)) is None:
             continue
         rank, action = example
-        prior = named_actions.get(action.resource_id)
+        bucket = (action.resource_id if singleton_resource and _family_action(state, view, kind) is not None
+                  else f"{action.resource_id or 'nores'}#{action.widget_id}")
+        prior = named_actions.get(bucket)
         if prior is None or rank < prior[0]:
-            named_actions[action.resource_id] = example
-    return len(raw_actions), {resource: example[1] for resource, example in named_actions.items()}
+            named_actions[bucket] = example
+    return len(raw_actions), {bucket: example[1] for bucket, example in named_actions.items()}
 
 
 def _exact_destinations(utg, state, events, text_origins):
@@ -529,6 +604,15 @@ def _live_untried_candidate(ranked, existing):
 
 def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer_current_page=False):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
+    healthy = [
+        (c, s) for c, s in ranked
+        if not s.get('dismiss_action')
+        and not s.get('route_failed_cluster')
+        and not s.get('anchor_missing_state')
+        and not s.get('stale_ephemeral_anchor')
+    ]
+    if healthy:
+        ranked = [(c, s) for c, s in ranked if not s.get('route_failed_cluster')]
     first_entry = next((item for item in ranked if item[1]['first_entry']), None)
     observed = [
         (c, s) for c, s in ranked

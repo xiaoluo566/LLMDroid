@@ -1,4 +1,4 @@
-"""Compact guidance can claim and spend one shared window continuation."""
+"""Compact guidance can continue within one shared guidance window."""
 import re
 from dataclasses import replace
 from types import SimpleNamespace
@@ -32,10 +32,10 @@ def window(monkeypatch):
         case.teardown_method()
 
 
-def test_window_chain_caps_two_goals():
+def test_window_chain_caps_three_goals():
     from maestro.android_runtime import MAX_WINDOW_GOALS
 
-    assert MAX_WINDOW_GOALS == 2
+    assert MAX_WINDOW_GOALS == 3
 
 
 def test_window_chain_rejects_compact_window_without_pass(monkeypatch):
@@ -50,7 +50,7 @@ def test_window_chain_rejects_compact_window_without_pass(monkeypatch):
         case.teardown_method()
 
 
-@pytest.mark.parametrize('condition', ['events', 'model_calls', 'uncertain', 'retry_pending', 'retried'])
+@pytest.mark.parametrize('condition', ['events', 'model_calls', 'uncertain', 'retry_pending'])
 def test_window_chain_requires_safe_budget_and_no_failure_retry(window, condition):
     case, _, _ = window
     runtime = case.runtime
@@ -60,10 +60,8 @@ def test_window_chain_requires_safe_budget_and_no_failure_retry(window, conditio
         runtime._guidance_budget = replace(runtime._guidance_budget, model_calls_left=3)
     elif condition == 'uncertain':
         runtime.uncertain_write = True
-    elif condition == 'retry_pending':
-        runtime._guidance_retry_reason = 'goal_anchor_missing'
     else:
-        runtime._guidance_retry_used = True
+        runtime._guidance_retry_reason = 'goal_anchor_missing'
     assert runtime.claim_window_chain() is False
 
 
@@ -71,6 +69,7 @@ def test_window_chain_can_only_be_claimed_once_at_minimum_budget(window):
     case, _, _ = window
     assert case.runtime.claim_window_chain() is True
     assert case.runtime.claim_window_chain() is False
+    assert getattr(case.runtime, '_window_chain_pending', False) is True
 
 
 def chain_candidate(case, kind, index):
@@ -97,6 +96,60 @@ def chain_pool(case, monkeypatch, candidates, *, route_costs):
     monkeypatch.setattr('maestro.android_runtime.stale_ephemeral_anchor',
                         lambda candidate, *args: candidate.candidate_id == 'stale')
     case.case.utg.maestro_route_costs = lambda: route_costs
+
+
+def complete_window_navigation(case, monkeypatch, name, *, index, retry=False, chain=False):
+    live = follow_up.native_page(f'{name}-unselected', 'tabs', fixture.view(name, name.title()), index=index)
+    selected = follow_up.native_page(f'{name}-selected', 'tabs',
+                                     fixture.view(name, name.title(), selected=True), index=index + 1)
+    candidate = case.case.candidate(live, name, f'navigate to {name.title()}', cluster=str(index))
+    chain_pool(case, monkeypatch, (candidate,), route_costs={index: 0})
+    case.backend.responses['goal_selection'] = {'candidate_id': name}
+    runtime = case.runtime
+
+    assert runtime.select(case.case.utg, current_state=live, retry=retry, chain=chain) == candidate
+    event = runtime.prepare(live)
+    assert event is not None and runtime.preflight(event, live)
+    case.report(event, live, selected, name)
+    assert case.records('goal_finished')[-1]['status'] == 'PASS'
+    assert runtime.prepare(selected) is None
+
+
+def test_window_chain_can_be_claimed_after_retry_completes_with_pass(monkeypatch):
+    case = follow_up.TestGuidanceFollowUp()
+    case.setup_method()
+    try:
+        case.select(monkeypatch, first_entry=True)
+        runtime = case.runtime
+        runtime.block_navigation('utg_paths_exhausted')
+        assert runtime.claim_guidance_retry() is True
+        complete_window_navigation(case, monkeypatch, 'statistics', index=4, retry=True)
+
+        assert [row['status'] for row in case.records('goal_finished')] == ['BLOCKED', 'PASS']
+        assert len(case.records('guidance_retry')) == 1
+        assert runtime.claim_window_chain() is True
+    finally:
+        case.teardown_method()
+
+
+def test_window_chain_allows_third_goal_then_stops_at_cap(window, monkeypatch):
+    case, _, _ = window
+    runtime = case.runtime
+    runtime._guidance_budget = replace(runtime._guidance_budget, events_left=12, model_calls_left=6)
+
+    assert runtime.claim_window_chain() is True
+    complete_window_navigation(case, monkeypatch, 'statistics', index=4, chain=True)
+    assert runtime._window_goals_completed == 2
+
+    assert runtime.claim_window_chain() is True
+    assert runtime.claim_window_chain() is False
+    complete_window_navigation(case, monkeypatch, 'reports', index=6, chain=True)
+
+    assert [row['status'] for row in case.records('goal_finished')] == ['PASS'] * 3
+    assert [row['candidate_id'] for row in case.records('window_chain_started')] == ['statistics', 'reports']
+    assert runtime._window_goals_completed == 3
+    assert (runtime._guidance_budget.events_left, runtime._guidance_budget.model_calls_left) == (10, 4)
+    assert runtime.claim_window_chain() is False
 
 
 @pytest.mark.parametrize('kind,route_cost', [('far', 4), ('dismiss', 1), ('scroll', 1), ('stale', 1)])

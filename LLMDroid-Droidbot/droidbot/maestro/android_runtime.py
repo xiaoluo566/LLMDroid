@@ -15,7 +15,8 @@ from .arrival_bridge import MAX_ARRIVAL_BRIDGE_STEPS, ArrivalBridgePlanner
 from .cooperation import Feedback, collaborate_once, merge_assessment, refresh_observation
 from .creation_workflow import (assess_creation, begin_creation, creation_entity,
                                 creation_stage_ready, form_submit_entity, is_container_entity,
-                                plan_submission, shows_creation_title)
+                                matches_confirmed_entry, plan_submission, shows_creation_title)
+from .decision_backend import ResponseFormatError
 from .goal_agent import GoalObservation, ModelGoalOracle
 from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, _is_timeout_error, bound_single_step,
                              candidate_is_already_satisfied, deduplicate_candidates,
@@ -39,7 +40,7 @@ from .schemas import (ActionKind, ActionProposal, Budget, DecisionKind, Executio
 from .session import create_goal_state
 
 
-MAX_WINDOW_GOALS = 2
+MAX_WINDOW_GOALS = 3
 from .trace import JsonlTrace
 
 
@@ -148,7 +149,7 @@ class AndroidRuntime:
         self._planned_form_passed = False
         self.visual_evidence = None
         self._window_goals_completed = 0
-        self._window_chain_used = False
+        self._window_chain_pending = False
         self._window_last_goal_passed = False
         self.arrival_bridge_planner = ArrivalBridgePlanner(TracedBackend(backend, self))
         self.selector = ModelGoalSelector(
@@ -189,8 +190,10 @@ class AndroidRuntime:
         retry_reason = self._guidance_retry_reason if retry else None
         if retry and (not compact or not self._guidance_retry_used or retry_reason is None):
             return None
-        if chain and (not compact or self._guidance_budget is None):
-            return None
+        if chain:
+            if not compact or self._guidance_budget is None:
+                return None
+            self._window_chain_pending = False
         if not retry and not chain:
             self._guidance_budget = Budget() if compact else None
             self._guidance_retry_used = False
@@ -200,7 +203,7 @@ class AndroidRuntime:
             self._recent_failed_guidance_routes = self._failed_guidance_routes
             self._failed_guidance_routes = frozenset()
             self._window_goals_completed = 0
-            self._window_chain_used = False
+            self._window_chain_pending = False
             self._window_last_goal_passed = False
         self._guidance_retry_reason = None
         self._arrival_bridge_steps = 0
@@ -293,7 +296,7 @@ class AndroidRuntime:
                                               for c in candidates)
             summaries = guidance_shortlist(
                 candidates, summaries, stagnant=bool(stagnant),
-                prefer_current_page=(retry_reason == 'utg_paths_exhausted'),
+                prefer_current_page=bool(retry),
             )
             candidates = tuple(c for c, _ in summaries)
         self.canary_fired = self.canary
@@ -418,11 +421,13 @@ class AndroidRuntime:
                 not present and failed_cluster_count is not None
                 and cluster_counts.get(candidate.target_cluster_id, 0) <= failed_cluster_count
             )
+            is_dismiss = dismiss_action(candidate.function, anchor.resource_id)
             deprioritized = verified or recent_route_failure or route_failed_cluster
             priority = value.priority(deprioritized)
             follow_up = value.follow_up_actions
-            score = 0 if deprioritized else len(follow_up) / (cost + 1)
-            first_entry = bool(navigation_key and not deprioritized and value.anchor_history == 'untried')
+            score = 0 if (deprioritized or is_dismiss) else len(follow_up) / (cost + 1)
+            first_entry = bool(navigation_key and not deprioritized and not is_dismiss
+                               and value.anchor_history == 'untried')
             anchor_missing_cluster = bool(
                 not present and not is_navigation_function(candidate.function)
                 and (candidate.state_id in self._guidance_missing_anchor_states
@@ -440,7 +445,6 @@ class AndroidRuntime:
                 anchor.allowed_actions
                 and all(kind.value.startswith('SWIPE_') for kind in anchor.allowed_actions)
             )
-            is_dismiss = dismiss_action(candidate.function, anchor.resource_id)
             in_stagnant = candidate.target_cluster_id in stagnant
             entity = creation_entity(candidate.function)
             submit_entity = form_submit_entity(candidate.function, candidate.widgets, candidate.target_widget_id)
@@ -477,7 +481,7 @@ class AndroidRuntime:
                 'coverage_score': score,
                 'first_entry': first_entry,
                 'in_stagnant_cluster': in_stagnant,
-                'unreached_navigation': bool(navigation_key and not deprioritized
+                'unreached_navigation': bool(navigation_key and not deprioritized and not is_dismiss
                                              and value.anchor_history == 'attempted'
                                              and value.navigation_success_origins == 0
                                              and value.untried_destination_actions is None),
@@ -583,15 +587,14 @@ class AndroidRuntime:
     def claim_window_chain(self):
         if (self._guidance_budget is None
                 or self.uncertain_write
-                or self._window_chain_used
+                or self._window_chain_pending
                 or not self._window_last_goal_passed
                 or self._window_goals_completed >= MAX_WINDOW_GOALS
                 or self._guidance_retry_reason is not None
-                or self._guidance_retry_used
                 or self._guidance_budget.events_left < 10
                 or self._guidance_budget.model_calls_left < 4):
             return False
-        self._window_chain_used = True
+        self._window_chain_pending = True
         return True
 
     def _available_candidates(self, candidates, page):
@@ -1067,8 +1070,7 @@ class AndroidRuntime:
         return bool(contract and (
             contract.kind == 'open_view'
             or (contract.kind == 'unsupported' and contract.reason == NO_GOAL_RULE)
-            or (self._guidance_budget is not None and contract.kind == 'target_selected'
-                and not is_navigation_function(contract.function))
+            or (self._guidance_budget is not None and contract.kind == 'target_selected')
         ))
 
     def _retain_goal_observation(self, action, record, page, evidence, event_ref, log):
@@ -1119,16 +1121,20 @@ class AndroidRuntime:
             verdict = evaluate_goal(self.goal_contract, self.state, page, evidence,
                                     visual_evidence=self.visual_evidence)
             source = 'deterministic'
-            picker_opened = bool(
+            target_selected_transition = bool(
                 self._guidance_budget is not None
                 and self.goal_contract.kind == 'target_selected'
-                and not is_navigation_function(self.goal_contract.function)
                 and self.before is not None and page.state_id != self.before.state_id
-                and not any(widget.widget_id == self.goal_contract.target_widget_id
-                            for widget in page.widgets)
+                and (not any(widget.widget_id == self.goal_contract.target_widget_id
+                             for widget in page.widgets)
+                     or (self.candidate is not None
+                         and is_navigation_function(self.candidate.function)
+                         and not any(widget.widget_id == self.goal_contract.target_widget_id
+                                     and (widget.selected or widget.checked)
+                                     for widget in page.widgets)))
             )
             if verdict.status == 'UNKNOWN' and (
-                    picker_opened if self.goal_contract.kind == 'target_selected'
+                    target_selected_transition if self.goal_contract.kind == 'target_selected'
                     else self._supports_goal_agent()):
                 verdict, source = self._ask_goal_agent(verdict, device)
         self.write('Oracle', 'goal_assessed', assessment=asdict(verdict), verdict_source=source)
@@ -1206,7 +1212,8 @@ class AndroidRuntime:
         if any(widget.widget_id in edited_ids for widget in page.widgets):
             return None
         if not any(widget.widget_type in {'label', 'button', 'clickable'} and not widget.input_occluded
-                   and widget.text.strip() in confirmed_texts for widget in page.widgets):
+                   and any(matches_confirmed_entry(widget.text, expected) for expected in confirmed_texts)
+                   for widget in page.widgets):
             return None
         return GoalAssessment(
             self.run_id, self.state.goal_id, self.state.state_version, action.action_id,
@@ -1362,10 +1369,14 @@ class AndroidRuntime:
             return self.goal_agent.assess(self.state, self.goal_observations,
                                           allow_recapture=allow_recapture)
         except Exception as error:
-            if (self._guidance_budget is None or not _is_timeout_error(error)
+            timeout_error = _is_timeout_error(error)
+            format_error = isinstance(error, ResponseFormatError)
+            if (self._guidance_budget is None
+                    or not (timeout_error or format_error)
                     or self.state.budget.model_calls_left <= 0):
                 raise
-            self.write('Oracle', 'goal_verdict_timeout_retry', error_type=type(error).__name__)
+            event_name = 'goal_verdict_timeout_retry' if timeout_error else 'goal_verdict_format_retry'
+            self.write('Oracle', event_name, error_type=type(error).__name__)
             self.state = self.state._updated(budget=self.state.budget.consume_model_call())
             return self.goal_agent.assess(self.state, self.goal_observations,
                                           allow_recapture=allow_recapture)

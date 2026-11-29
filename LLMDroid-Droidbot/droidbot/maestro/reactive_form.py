@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 import re
 from typing import Optional, Tuple
 
+from .creation_workflow import matches_confirmed_entry
 from .goal_oracle import GoalAssessment
 from .schemas import ActionKind, GoalStatus, WidgetSnapshot
 
@@ -206,7 +207,7 @@ def assess_reactive_form(progress, state, page, evidence):
     form_closed = not any(_find(page, field) is not None for field in progress.form.fields)
     value_visible = any(
         widget.widget_type in {'label', 'button', 'clickable'} and not widget.input_occluded
-        and widget.text.strip() in confirmed_texts
+        and any(matches_confirmed_entry(widget.text, expected) for expected in confirmed_texts)
         for widget in page.widgets
     )
     transitioned = page.state_id != progress.prior_page_id

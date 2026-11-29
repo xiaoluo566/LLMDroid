@@ -352,13 +352,17 @@ class TestGuidanceFollowUp:
         child = self.runtime.prepare(destination)
         assert child is not None and child.view['resource_id'] == 'app:id/create_note'
 
-    def test_two_steps_only_explore_new_controls_and_preserve_parent(self, monkeypatch):
+    def test_three_steps_only_explore_new_controls_and_preserve_parent(self, monkeypatch):
+        from maestro.android_bridge import snapshot_from_device
+        from maestro.guidance_follow_up import MAX_FOLLOW_UP_STEPS, live_follow_up_actions
+
         self.history = self.destination('historical', fixture.view('fab_expand_menu_button', 'Expand menu'))
         parent = self.select(monkeypatch)
         destination = self.destination('actual', fixture.view('fab_expand_menu_button', 'Expand menu'))
         self.report(parent, self.origin, destination, 'parent')
         first = self.runtime.prepare(destination)
-        assert first is not None and self.runtime.preflight(first, destination)
+        assert first is not None and first.view is destination.views[1]
+        assert self.runtime.preflight(first, destination)
         menu = self.destination('menu', fixture.view('fab_expand_menu_button', 'Expand menu'),
                                 fixture.view('fab_menu_scrim', 'Dismiss'),
                                 fixture.view('fab_note', 'Note'), fixture.view('save', 'Save'))
@@ -369,17 +373,90 @@ class TestGuidanceFollowUp:
         opened = self.destination('opened', fixture.view('fab_note', 'Note'),
                                   fixture.view('next_action', 'Next action'))
         self.report(second, menu, opened, 'second')
-        assert self.runtime.prepare(opened) is None
+        third = self.runtime.prepare(opened)
+        assert third is not None and third.view is opened.views[2]
+        assert self.runtime.preflight(third, opened)
+        details = self.destination('details', fixture.view('more_information', 'More information'))
+        self.report(third, opened, details, 'third')
+        page = snapshot_from_device(self.runtime.run_id, 0, details)
+        actions = live_follow_up_actions(details, page, self.case.utg, frozenset())
+        assert [action.resource_id for action in actions] == ['app:id/more_information']
+        assert self.runtime.prepare(details) is None
+        assert MAX_FOLLOW_UP_STEPS == 3
         plans = self.records('follow_up_planned')
         finishes = self.records('follow_up_finished')
-        assert [row['follow_up_step'] for row in plans] == [1, 2]
-        assert [row['follow_up_step'] for row in finishes] == [1, 2]
-        assert [row['status'] for row in finishes] == ['PASS', 'PASS']
-        parent_id = self.records('goal_finished')[0]['goal_id']
+        assert [row['follow_up_step'] for row in plans] == [1, 2, 3]
+        assert [row['follow_up_step'] for row in finishes] == [1, 2, 3]
+        assert [row['status'] for row in finishes] == ['PASS', 'PASS', 'PASS']
+        original, = self.records('goal_finished')
+        assert original['status'] == 'PASS'
+        parent_id = original['goal_id']
         assert all(row['parent_goal_id'] == parent_id for row in plans + finishes)
         assert plans[1]['goal_id'] == f'{parent_id}:follow-up-2'
+        assert plans[2]['goal_id'] == f'{parent_id}:follow-up-3'
         assert [row['evidence_ref'] for row in self.records('execution_record')] == [
-            'events/event_parent.json', 'events/event_first.json', 'events/event_second.json']
+            'events/event_parent.json', 'events/event_first.json', 'events/event_second.json',
+            'events/event_third.json',
+        ]
+
+    @pytest.mark.parametrize('resource_id', ['app:id/result_title', None], ids=['shared-resource', 'no-resource'])
+    def test_named_result_cards_keep_distinct_clicks_and_respect_utg_history(self, monkeypatch, resource_id):
+        from maestro.android_bridge import snapshot_from_device
+        from maestro.guidance_follow_up import live_click_identity, live_follow_up_actions, previously_attempted
+        from maestro.schemas import ActionKind
+
+        parent = self.select(monkeypatch, first_entry=True)
+
+        def card(text):
+            return dict(fixture.view('result_title', text), resource_id=resource_id, package='app')
+
+        tried_card, new_card = card('Featured articles'), card('Popular readings')
+        destination = self.destination('results', tried_card, new_card)
+        page = snapshot_from_device(self.runtime.run_id, 0, destination)
+        widgets = {widget.text: widget for widget in page.widgets if widget.text != 'Schedule'}
+        assert len({widget.widget_id for widget in widgets.values()}) == 2
+        assert all(widget.allowed_actions == (ActionKind.CLICK,) for widget in widgets.values())
+
+        utg = self.case.utg
+        actions = {action.label: action for action in live_follow_up_actions(destination, page, utg, frozenset())}
+        assert {label: action.widget_id for label, action in actions.items()} == {
+            label: widget.widget_id for label, widget in widgets.items()
+        }
+        tried = live_click_identity(destination, page, actions['Featured articles'])
+        untried = live_click_identity(destination, page, actions['Popular readings'])
+        assert tried is not None and untried is not None and tried != untried
+
+        earlier = self.destination('earlier-results', card('Featured articles'))
+        details = self.destination('article-opened')
+        utg.transitions.append((earlier, earlier.get_possible_input()[1], details))
+        assert previously_attempted(utg, tried)
+        assert not previously_attempted(utg, untried)
+        assert live_follow_up_actions(destination, page, utg, frozenset()) == (actions['Popular readings'],)
+
+        self.report(parent, self.origin, destination, 'results')
+        child = self.runtime.prepare(destination)
+        assert child is not None and child.view is new_card
+        assert self.runtime.preflight(child, destination)
+        self.report(child, destination, details, 'article')
+        finished, = self.records('follow_up_finished')
+        assert finished['status'] == 'PASS'
+
+    @pytest.mark.parametrize(('resource', 'label'), [
+        ('search_close_btn', '清除查询'),
+        ('clear_history', 'Clear history'),
+        ('reset_filters', 'Restore defaults'),
+    ], ids=['clear-query', 'clear-history', 'reset-resource'])
+    def test_live_follow_up_excludes_clear_and_reset_controls(self, resource, label):
+        from maestro.android_bridge import snapshot_from_device
+        from maestro.guidance_follow_up import live_follow_up_actions
+
+        destination = self.destination('results', fixture.view(resource, label),
+                                       fixture.view('article_details', 'Article details'))
+        snapshot = snapshot_from_device(self.runtime.run_id, 0, destination)
+
+        actions = live_follow_up_actions(destination, snapshot, self.case.utg, frozenset())
+
+        assert [action.resource_id for action in actions] == ['app:id/article_details']
 
     def test_historical_option_takes_priority_over_new_live_control(self, monkeypatch):
         parent = self.select(monkeypatch)

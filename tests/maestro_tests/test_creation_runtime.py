@@ -228,3 +228,27 @@ def test_toolbar_creation_ignores_search_and_completes_with_optional_cancel(scen
     assert [row['action']['kind'] for row in trace if row['event'] == 'action_proposed'] == ['CLICK', 'TEXT', 'CLICK']
     assert [request.role for request in backend.requests].count('data') == 1
     assert not any(request.role == 'goal_oracle' for request in backend.requests)
+
+
+@pytest.mark.parametrize('rendered, prior, expected', [
+    pytest.param('#Test Label', None, 'PASS', id='tag-prefix'),
+    pytest.param('Test Label (1)', None, 'PASS', id='count-suffix'),
+    pytest.param('#Test Label', '#Test Label', 'UNKNOWN', id='already-present'),
+    pytest.param('#Test Label Extra', None, 'UNKNOWN', id='prefixed-longer-name'),
+    pytest.param('Test Label Extra', None, 'UNKNOWN', id='longer-name'),
+])
+def test_tag_creation_requires_a_new_exact_name_allowing_display_decoration(scenario, rendered, prior, expected):
+    runtime, _, before, execute, read_trace, form = scenario
+    if prior is not None:
+        before = page(before.state_str, *before.views, widget('existing_tag', prior, 'TextView'))
+    opened, filled = form('form'), form('typed', 'Test Label')
+    saved = page('saved', before.views[0], widget('tag_result', rendered, 'TextView'))
+
+    execute(before, opened, 'open-tag')
+    assert execute(opened, filled, 'type-tag').text == 'Test Label'
+    execute(filled, saved, 'save-tag')
+
+    trace = read_trace()
+    assert [row['assessment']['status'] for row in trace if row['event'] == 'goal_assessed'] == [expected]
+    assert [row['status'] for row in trace if row['event'] == 'goal_finished'] == [expected]
+    assert runtime._verified_entities == ({'tag'} if expected == 'PASS' else set())

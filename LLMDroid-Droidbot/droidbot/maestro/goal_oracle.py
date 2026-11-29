@@ -139,7 +139,10 @@ def _selected_target(contract, after):
     if len(matches) != 1:
         return False
     target = matches[0]
-    return (target.widget_type == contract.widget_type and target.text == contract.target_text
+    allowed_types = ({'button', 'clickable', 'label'}
+                     if contract.widget_type in {'button', 'clickable'}
+                     else {contract.widget_type})
+    return (target.widget_type in allowed_types and target.text == contract.target_text
             and target.resource_id == contract.resource_id
             and (target.selected is True or target.checked is True))
 

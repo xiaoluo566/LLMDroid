@@ -45,6 +45,29 @@ class GoalOracleTests(unittest.TestCase):
         self.assertEqual((result.run_id, result.goal_id, result.action_id),
                          ('run', 'goal', 'click'))
 
+    def test_selected_navigation_tab_can_become_a_read_only_label(self):
+        tab = replace(self.target, supported_actions=(ActionKind.CLICK,))
+        before = replace(self.before, widgets=(tab,))
+        candidate = replace(self.candidate, widgets=(tab,))
+        contract = freeze_goal_contract(candidate, 'goal', before)
+        self.assertEqual(contract.kind, 'target_selected')
+        label = replace(tab, widget_type='label', selected=True, supported_actions=())
+        after = replace(before, state_version=2, widgets=(label,))
+        state = self.observed()
+
+        for invalid in (replace(label, widget_type='input'),
+                        replace(label, text='Search'),
+                        replace(label, resource_id='pkg:id/search')):
+            self.assertEqual(evaluate_goal(contract, state, replace(after, widgets=(invalid,)),
+                                           'after.json').status, 'UNKNOWN')
+
+        checked_label = replace(label, selected=False, checked=True)
+        self.assertEqual(
+            [evaluate_goal(contract, state, replace(after, widgets=(widget,)), 'after.json').status
+             for widget in (label, checked_label)],
+            ['PASS', 'PASS'],
+        )
+
     def goal_page(self, function, target_text='入门', extra_before=(), resource_id=None):
         target = replace(self.target, text=target_text, resource_id=resource_id or self.target.resource_id)
         before = replace(self.before, widgets=(target,) + extra_before)

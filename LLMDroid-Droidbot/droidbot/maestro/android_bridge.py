@@ -167,12 +167,68 @@ def _timeplanner_occluded_views(views, dimensions):
     return covered
 
 
+def _descendant_label(view, views_by_id, *, max_parts=3, max_chars=120):
+    """Collect visible static text inside a labelless clickable container without crossing inner controls."""
+    children = view.get("children")
+    if not isinstance(children, (list, tuple)) or not children or not views_by_id:
+        return ""
+    parts = []
+    visited = set()
+    stack = [child_id for child_id in reversed(children) if type(child_id) is int]
+    while stack and len(parts) < max_parts:
+        node_id = stack.pop()
+        if node_id in visited or node_id not in views_by_id:
+            continue
+        visited.add(node_id)
+        child = views_by_id[node_id]
+        if not child.get("visible"):
+            continue
+        if child.get("clickable") or child.get("checkable") or child.get("editable"):
+            continue
+        text = (_text(child, "text") or _text(child, "content_description")).strip()
+        if text:
+            parts.append(text)
+        grand = child.get("children")
+        if isinstance(grand, (list, tuple)) and grand:
+            for child_id in reversed(grand):
+                if type(child_id) is int and child_id not in visited:
+                    stack.append(child_id)
+    if not parts:
+        return ""
+    return " ".join(" ".join(parts).split())[:max_chars]
+
+
+def _ancestor_context(view, views_by_id, max_chars=120):
+    """Extract nearest enclosing row/section context to disambiguate colliding repeated controls."""
+    if not views_by_id:
+        return ()
+    ancestors = []
+    parent_id = view.get("parent")
+    seen = set()
+    while type(parent_id) is int and parent_id in views_by_id and parent_id not in seen:
+        seen.add(parent_id)
+        parent = views_by_id[parent_id]
+        ancestors.append(parent)
+        parent_id = parent.get("parent")
+    context = []
+    for ancestor in ancestors:
+        desc = _text(ancestor, "content_description").strip()
+        res = _text(ancestor, "resource_id").strip()
+        label = _descendant_label(ancestor, views_by_id, max_parts=2, max_chars=max_chars)
+        if desc or res or label:
+            context.append((res, desc[:max_chars], label))
+            if len(context) >= 2:
+                break
+    return tuple(context)
+
+
 def _visible_rows(state, *, live=False):
     package = _package_name(state)
     dimensions = _viewport_dimensions(state)
     native_events = _native_events_by_view(state)
     occluded = (_timeplanner_occluded_views(state.views, dimensions)
                 if live and package == _TIMEPLANNER else set())
+    views_by_id = {view["temp_id"]: view for view in state.views if type(view.get("temp_id")) is int}
     for view in state.views:
         if not view.get("visible") or view.get("password") or view.get("is_password"):
             continue
@@ -185,7 +241,7 @@ def _visible_rows(state, *, live=False):
             continue
         label = _text(view, "text")
         if not view.get("editable"):
-            label = label or _text(view, "content_description")
+            label = label or _text(view, "content_description") or _descendant_label(view, views_by_id)
         bounds = _observed_bounds(view, dimensions)
         safe = view.get("enabled") and bounds is not None
         kind = _widget_kind(view) if safe else "label"
@@ -200,20 +256,34 @@ def _visible_rows(state, *, live=False):
         identity = [state.foreground_activity, resource, _text(view, "class"), identity_label]
         encoded = json.dumps(identity, ensure_ascii=False).encode("utf-8")
         identifier = "w" + hashlib.sha256(encoded).hexdigest()[:16]
-        yield identifier, kind, resource, label, actions, bounds, view, id(view) in occluded
+        yield identifier, kind, resource, label, actions, bounds, view, id(view) in occluded, views_by_id
 
 
 def _widget_bindings(state, *, live=False):
     rows = tuple(_visible_rows(state, live=live))
     counts = Counter(row[0] for row in rows)
+    disambiguated = {}
+    views_by_id = rows[0][8] if rows else {}
+    for index, row in enumerate(rows):
+        identifier, kind, resource, label, actions, bounds, view, occluded, _ = row
+        if counts[identifier] > 1 and actions:
+            context = _ancestor_context(view, views_by_id)
+            if context:
+                ctx_payload = json.dumps([identifier, context], ensure_ascii=False).encode("utf-8")
+                disambiguated[index] = "w" + hashlib.sha256(ctx_payload).hexdigest()[:16]
+    disamb_counts = Counter(disambiguated.values())
     occurrences = Counter()
-    for identifier, kind, resource, label, actions, bounds, view, occluded in rows:
+    for index, (identifier, kind, resource, label, actions, bounds, view, occluded, _) in enumerate(rows):
         if counts[identifier] > 1:
-            # Identical repeated controls have no safe target identity across captures.
-            occurrences[identifier] += 1
-            identifier = f"{identifier}-{occurrences[identifier]}"
-            kind = "label"
-            actions = ()
+            candidate_id = disambiguated.get(index)
+            if candidate_id is not None and disamb_counts[candidate_id] == 1 and counts.get(candidate_id, 0) == 0:
+                identifier = candidate_id
+            else:
+                # Identical repeated controls have no safe target identity across captures.
+                occurrences[identifier] += 1
+                identifier = f"{identifier}-{occurrences[identifier]}"
+                kind = "label"
+                actions = ()
         yield WidgetSnapshot(identifier, kind, label, resource or None,
                              selected=view.get('selected') is True,
                              checked=view.get('checked') is True,

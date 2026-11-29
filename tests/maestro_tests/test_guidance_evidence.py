@@ -862,3 +862,34 @@ def test_comparison_candidate_prefers_live_untried_action_over_remote_first_entr
     picked = _comparison_candidate(ranked, ())
 
     assert picked is not None and picked[0] == live
+
+
+def test_dismiss_action_recognizes_account_deferral_and_previous_page():
+    from maestro.guidance_evidence import dismiss_action
+
+    labels = ('stay signed in / create account', 'stay logged in', 'consider it later',
+              'remind me later', 'navigate to previous page')
+    assert [label for label in labels if not dismiss_action(label, None)] == []
+
+
+def test_shortlist_isolates_downweighted_zero_score_candidates_when_business_is_available():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    dismiss = replace(base, candidate_id='dismiss', function='skip onboarding', target_cluster_id='1')
+    failed = replace(base, candidate_id='failed', function='open old panel', target_cluster_id='2')
+    business = replace(base, candidate_id='business', function='edit settings', target_cluster_id='3')
+    extra = replace(base, candidate_id='extra', function='open billing', target_cluster_id='4')
+    summaries = {
+        'dismiss': _shortlist_summary(route=0, dismiss_action=True),
+        'failed': _shortlist_summary(route=4, route_failed_cluster=True),
+        'business': _shortlist_summary(route=1),
+        'extra': _shortlist_summary(route=2),
+    }
+
+    fallback = guidance_shortlist((dismiss, failed), summaries, limit=3)
+    assert {item.candidate_id for item, _ in fallback} == {'dismiss', 'failed'}
+    filtered = guidance_shortlist((dismiss, failed, business), summaries, limit=3)
+    assert [item.candidate_id for item, _ in filtered] == ['business', 'dismiss']
+    capped = guidance_shortlist((dismiss, failed, business, extra), summaries, limit=2)
+    assert [item.candidate_id for item, _ in capped] == ['business', 'extra']

@@ -265,6 +265,79 @@ class AndroidBridgeTests(unittest.TestCase):
         self.assertEqual({w.text: w.widget_id for w in before.widgets},
                          {w.text: w.widget_id for w in after.widgets})
 
+    def test_clickable_containers_inherit_only_their_own_descendant_text(self):
+        title = 'example.app:id/title'
+        layout = {'class': 'android.widget.LinearLayout'}
+        devices = view(title, clickable=True, temp_id=1, children=[2, 4], parent=0, **layout)
+        network = view(title, clickable=True, temp_id=6, children=[7], parent=0,
+                       bounds=[[55, 0], [105, 50]], **layout)
+        help_button = view('example.app:id/help', clickable=True, temp_id=4, children=[5], parent=1)
+        save = dict(self.button, temp_id=8, children=[9], parent=0)
+        raw = page(
+            view(None, temp_id=0, children=[1, 6, 8], parent=-1, **layout),
+            devices,
+            view(None, temp_id=2, children=[3], parent=1, **layout),
+            view(None, text='Devices', temp_id=3, children=[], parent=2),
+            help_button,
+            view(None, text='Help', temp_id=5, children=[], parent=4),
+            network,
+            view(None, text='Network', temp_id=7, children=[], parent=6),
+            save,
+            view(None, text='Changes', temp_id=9, children=[], parent=8),
+        )
+        snapshot = snapshot_from_device('run', 3, raw)
+        legacy_save = next(w for w in self.snapshot.widgets if w.resource_id == save['resource_id'])
+        current_save = next(w for w in snapshot.widgets if w.resource_id == save['resource_id'])
+        self.assertEqual(legacy_save, current_save)
+
+        tabs = {w.text: w for w in snapshot.widgets if w.resource_id == title}
+        self.assertEqual({'Devices', 'Network'}, set(tabs))
+        self.assertNotEqual(tabs['Devices'].widget_id, tabs['Network'].widget_id)
+        targets = ((tabs['Devices'], devices), (tabs['Network'], network), (current_save, save))
+        with patch('maestro.android_bridge._event_classes', return_value=(SimpleNamespace, SimpleNamespace)):
+            for widget, expected in targets:
+                self.assertRegex(widget.widget_id, r'^w[0-9a-f]+$')
+                self.assertEqual(('button', (ActionKind.CLICK,)), (widget.widget_type, widget.allowed_actions))
+                click = ActionProposal('action', ActionKind.CLICK, widget.widget_id, 3)
+                native = bind_event(click, raw, snapshot, self.state.with_pending_action(click))
+                self.assertIs(native.view, expected)
+
+    def test_repeated_row_controls_require_unique_ancestor_context(self):
+        resource = 'example.app:id/toggle'
+        ambiguous_resource = 'example.app:id/row_action'
+        rows, switches = [], []
+        for row_id, label in enumerate(('Featured articles', 'Popular readings', 'Other', 'Other'), 1):
+            toggle_id = 2 * row_id
+            parent_id = toggle_id - 1
+            bounds = [[0, 50 * row_id], [50, 50 * (row_id + 1)]]
+            if row_id <= 2:
+                control = view(resource, temp_id=toggle_id, children=[], parent=parent_id,
+                               checkable=True, bounds=bounds, **{'class': 'android.widget.Switch'})
+                switches.append(control)
+            else:
+                control = view(ambiguous_resource, temp_id=toggle_id, children=[], parent=parent_id,
+                               clickable=True, bounds=bounds, **{'class': 'android.widget.ImageButton'})
+            rows.extend((view('example.app:id/row', temp_id=parent_id, children=[toggle_id], parent=0,
+                              content_description=label, bounds=bounds, **{'class': 'android.view.ViewGroup'}),
+                         control))
+        raw = page(view(None, temp_id=0, children=[1, 3, 5, 7], parent=-1), *rows)
+        snapshot = snapshot_from_device('run', 3, raw)
+        ambiguous = [w for w in snapshot.widgets if w.resource_id == ambiguous_resource]
+        self.assertEqual(2, len(ambiguous))
+        for index, widget in enumerate(ambiguous, 1):
+            self.assertEqual(('label', ()), (widget.widget_type, widget.allowed_actions))
+            self.assertTrue(widget.widget_id.endswith(f'-{index}'))
+
+        featured, popular = [w for w in snapshot.widgets if w.resource_id == resource]
+        self.assertNotEqual(featured.widget_id, popular.widget_id)
+        with patch('maestro.android_bridge._event_classes', return_value=(SimpleNamespace, SimpleNamespace)):
+            for widget, expected in zip((featured, popular), switches):
+                self.assertRegex(widget.widget_id, r'^w[0-9a-f]+$')
+                self.assertEqual(('button', (ActionKind.CLICK,)), (widget.widget_type, widget.allowed_actions))
+                click = ActionProposal('action', ActionKind.CLICK, widget.widget_id, 3)
+                native = bind_event(click, raw, snapshot, self.state.with_pending_action(click))
+                self.assertIs(native.view, expected)
+
     def test_foreign_and_system_navigation_views_are_not_candidates(self):
         only_foreign = (
             view("another.app:id/value", editable=True),

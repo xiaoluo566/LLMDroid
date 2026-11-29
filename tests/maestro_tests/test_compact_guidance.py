@@ -634,6 +634,91 @@ class TestCompactGuidance:
         assert assess.call_count == 2
         assert any(row['event'] == 'goal_verdict_timeout_retry' for row in self.case.trace())
 
+    def test_goal_verdict_retries_response_format_error_once(self):
+        from maestro.decision_backend import ResponseFormatError
+
+        candidate, live = self.candidate(2, 'open', 'Open report')
+        self.utg.maestro_route_costs = lambda: {2: 0}
+        self.backend.responses['goal_selection'] = {'candidate_id': candidate.candidate_id}
+        assert self.select((candidate,), live) == candidate
+        before = self.runtime.state.budget.model_calls_left
+        result = object()
+
+        with patch.object(self.runtime.goal_agent, 'assess',
+                          side_effect=[ResponseFormatError('invalid verdict'), result]) as assess:
+            assert self.runtime._request_goal_verdict(False) is result
+
+        assert assess.call_count == 2
+        assert self.runtime.state.budget.model_calls_left == before - 2
+        retry, = [row for row in self.case.trace() if row['event'] == 'goal_verdict_format_retry']
+        assert retry['error_type'] == 'ResponseFormatError'
+
+    def test_navigation_menu_goal_uses_model_only_after_it_opens_a_new_page(self, monkeypatch):
+        import json
+
+        from .test_guidance_follow_up_runtime import Touch, native_page
+        from maestro.decision_backend import ModelResponse
+        from maestro.goal_selection import is_navigation_function
+
+        target = fixture.view('menu_settings', 'Settings')
+        status = dict(fixture.view('menu_status', 'Ready'), clickable=False)
+        before = native_page('menu', 'menu', target, status, index=1)
+        same_page = native_page('menu', 'menu', dict(target), dict(status, text='Tap recorded'), index=1)
+        option = fixture.view('display_options', 'Display options')
+        destination = native_page('settings', 'settings', option, index=2)
+        candidate = self.case.candidate(before, 'settings-menu', 'navigate to Settings')
+        assert is_navigation_function(candidate.function)
+        self.utg.maestro_route_costs = lambda: {1: 0}
+        events = self.case.output / 'events'
+        events.mkdir()
+        monkeypatch.setattr('maestro.android_bridge._event_classes', lambda: (Touch, None))
+        complete = self.backend.complete
+
+        def respond(request):
+            if request.role != 'goal_oracle':
+                return complete(request)
+            self.backend.requests.append(request)
+            facts = request.payload['observations'][-1]['after']
+            added, = [fact for fact in facts if fact['resource_id'] == option['resource_id']]
+            assert added['change'] == 'added'
+            return ModelResponse(request.request_id, {
+                'status': 'PASS', 'reason': 'Settings opened',
+                'evidence_ids': [added['id']], 'recapture': False,
+            })
+
+        monkeypatch.setattr(self.backend, 'complete', respond)
+
+        def dispatch(after, tag):
+            assert self.case.select(candidate, current=before) == candidate
+            click = self.runtime.prepare(before)
+            assert click is not None and click.view is target
+            assert self.runtime.goal_contract.kind == 'target_selected'
+            assert self.runtime.preflight(click, before)
+            (events / f'event_{tag}.json').write_text(json.dumps({
+                'start_state': before.state_str, 'stop_state': after.state_str,
+            }), encoding='utf-8')
+            self.runtime.on_event_result(click, SimpleNamespace(
+                tag=tag, from_state=before, to_state=after, dispatched=True, device=None,
+            ))
+            trace = self.case.trace()
+            step = [row for row in trace if row['event'] == 'step_assessed'][-1]
+            assert step['assessment']['status'] == 'PASS'
+            assessed = [row for row in trace if row['event'] == 'goal_assessed'][-1]
+            return assessed['assessment']['status'], assessed['verdict_source']
+
+        assert dispatch(same_page, 'menu-same-page') == ('UNKNOWN', 'deterministic')
+        assert [request.role for request in self.backend.requests] == ['goal_selection']
+        assert self.runtime.prepare(same_page) is None
+
+        assert dispatch(destination, 'menu-open-settings') == ('PASS', 'model')
+        assert [request.role for request in self.backend.requests].count('goal_oracle') == 1
+        plan, = [row for row in self.case.trace() if row['event'] == 'follow_up_planned']
+        assert (plan['state_id'], plan['target']['resource_id']) == (
+            destination.state_str, option['resource_id'],
+        )
+        follow_up = self.runtime.prepare(destination)
+        assert follow_up is not None and follow_up.view is option
+
     @pytest.mark.parametrize('limit,creation_count', [(3, 1), (4, 2), (5, 2)])
     def test_shortlist_reserves_bounded_slots_for_creation_and_form_submission(self, limit, creation_count):
         from maestro.guidance_evidence import guidance_shortlist
@@ -889,3 +974,76 @@ class TestCompactGuidance:
         assert offered[0]['in_stagnant_cluster'] is True
         retry, = [row for row in self.case.trace() if row['event'] == 'guidance_retry']
         assert retry['retry_reason'] == 'utg_paths_exhausted'
+
+    def test_selection_failed_retry_ranks_current_page_ahead_of_observed_remote_route(self):
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        local, live = self.candidate(1, 'tools', 'navigate to Tools', fingerprint='home')
+        remote, _ = self.candidate(5, 'reports', 'open reports', fingerprint='reports')
+        self.utg.maestro_route_costs = lambda: {5: 6}
+        option = FollowUpAction(ActionKind.CLICK, 'w1', 'app:id/details', 'Details')
+        evidence = {
+            local.candidate_id: GuidanceEvidence('untried'),
+            remote.candidate_id: GuidanceEvidence('observed_transition', 1, follow_up_actions=(option,)),
+        }
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            self.backend.responses['goal_selection'] = {'candidate_id': 'not-in-request'}
+            assert self.select((remote, local), live) is None
+            assert self.runtime.claim_guidance_retry() is True
+
+            self.backend.responses['goal_selection'] = {'candidate_id': local.candidate_id}
+            assert self.select((remote, local), live, retry=True) == local
+
+        retry, = [row for row in self.case.trace() if row['event'] == 'guidance_retry']
+        assert retry['retry_reason'] == 'selection_failed'
+        offered = self.backend.requests[-1].payload['candidates']
+        by_id = {row['candidate_id']: row for row in offered}
+        assert by_id[local.candidate_id]['current_page'] is True
+        assert by_id[local.candidate_id]['route_actions'] == 0
+        assert by_id[remote.candidate_id]['coverage_score'] > 0
+        assert by_id[remote.candidate_id]['route_actions'] == 6
+        assert [row['candidate_id'] for row in offered] == [local.candidate_id, remote.candidate_id]
+
+    def test_navigation_dismiss_action_is_deprioritized_and_never_first_entry(self):
+        from dataclasses import replace
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        back_nav, live = self.candidate(1, 'back', 'navigate to previous page', fingerprint='home')
+        back_nav = replace(back_nav, navigation_identity=('app/.Main', 'app:id/back', ('native',)))
+        details, _ = self.candidate(2, 'details', 'open details', fingerprint='details')
+        self.utg.maestro_route_costs = lambda: {2: 1}
+        option = FollowUpAction(ActionKind.CLICK, 'w1', 'app:id/more', 'More')
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value={
+            back_nav.candidate_id: GuidanceEvidence('untried'),
+            details.candidate_id: GuidanceEvidence('untried'),
+        }):
+            self.backend.responses['goal_selection'] = {'candidate_id': details.candidate_id}
+            assert self.select((back_nav, details), live) == details
+
+        offered = self.backend.requests[-1].payload['candidates']
+        assert [row['candidate_id'] for row in offered] == [details.candidate_id, back_nav.candidate_id]
+        by_id = {row['candidate_id']: row for row in offered}
+        back_summary = by_id[back_nav.candidate_id]
+        assert back_summary['dismiss_action'] is True
+        assert back_summary['coverage_score'] == 0
+        assert back_summary['first_entry'] is False
+        assert back_summary['unreached_navigation'] is False
+
+        self.runtime.finish('UNKNOWN', 'reset', mark_attempted=False)
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value={
+            back_nav.candidate_id: GuidanceEvidence('observed_transition', 3, follow_up_actions=(option,)),
+            details.candidate_id: GuidanceEvidence('untried'),
+        }):
+            self.backend.responses['goal_selection'] = {'candidate_id': details.candidate_id}
+            assert self.select((back_nav, details), live) == details
+        second_offered = self.backend.requests[-1].payload['candidates']
+        assert [row['candidate_id'] for row in second_offered] == [
+            details.candidate_id, back_nav.candidate_id,
+        ]
+        second_back = {row['candidate_id']: row for row in second_offered}[back_nav.candidate_id]
+        assert second_back['dismiss_action'] is True
+        assert second_back['coverage_score'] == 0
+        assert second_back['first_entry'] is False
+        assert second_back['unreached_navigation'] is False

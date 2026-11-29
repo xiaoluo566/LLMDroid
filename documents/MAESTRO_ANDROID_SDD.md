@@ -396,6 +396,39 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - 当 `android_runtime.select` 因 `retry_reason == 'utg_paths_exhausted'` 触发重试时，向 `guidance_shortlist` 传入 `prefer_current_page=True`，使可执行的 `current_page=True`（`route_actions == 0`）候选在非失效/非降权层中优先于需跨页导航的 `route_actions > 0` 候选。
    - `ModelGoalSelector.choose_guidance` 指令补充一条约束：当列表存在可执行的非降权业务入口（特别是 `current_page: true` 的 `untried` 入口）时，避免选择 `dismiss_action` 与 `route_failed_cluster` 候选。
 
+## 复合容器锚点解封、选中态翻转验收与多目标深层窗口接力（Phase 4）
+
+围绕 TimePlanner、Wikipedia 与 Fing 三款应用 1 小时真机诊断 Trace 共同暴露的七类通用 §3.2 瓶颈——“无自文本可点击容器与列表行同构控件在桥接层发生身份碰撞丢失（`unbound_target` 占 6.7%～29.0%）、Material 导航 Tab 点击选中后由可点击控件变为只读 `selected=True` 静态文本引发 `target_selected` 误判 `UNKNOWN`、目的地 `follow_up` 拒收共享/无 `resource_id` 的具名列表项且误点清空/重置控件、低增长单次窗口因单次失败重试锁与 `MAX_WINDOW_GOALS=2` 浪费逾 80% 预算、消极回退/跳过/死路线候选在 `observed` 为空时仍挤占短名单、标签创建渲染前缀 `#` 导致创建落库匹配失败，以及 `ModelGoalOracle` 偶发 `ResponseFormatError` 无单次重试”——继续严格限定在 MAESTRO §3.2 多 Agent 指导层新增以下七项通用契约（不改动 §3.1 原始探索底座，无 App 特化）：
+
+1. **复合容器子文本继承与行上下文消歧（`android_bridge.py`）**
+   - `_visible_rows` 读取非 `editable` 可见控件标签时：当控件自身 `text` 与 `content_description` 均为空时，前序遍历其可见子孙节点以收集至多 3 段非空短文本（遇到独立可交互子节点 `clickable`、`checkable` 或 `editable` 时停止向该分支继续下探，避免吞并嵌套独立按钮文案），以空格连接并截断至 120 字符作为控件观测 `label` 与 `identity_label`（有自身 `text` 或 `content_description` 的既有控件逻辑保持 100% 不变，确保原 `widget_id` 完全兼容）。
+   - 在 `_widget_bindings` 中，若原本具备合法交互动作（`bool(actions)`）的控件按基础标识 `identifier` 仍出现 `counts[identifier] > 1` 碰撞（例如重复列表行内无文本 `Switch`、编辑按钮或图标按钮），沿 `parent` 向上提取最近外层容器上下文特征（首个非空祖先/祖先内唯一非空 `resource_id`、`content_description` 或首个静态子文本），追加到上下文相关二次哈希 `[identifier, context_parts]`；当且仅当该二次标识在当前页面全部可见行内严格唯一时保留控件原 `kind` 与 `actions`，否则仍维持既有的降级逻辑（附加 `-N` 后缀、转为 `kind="label", actions=()`），保证无歧义与全路径一致性（`snapshot_from_device`、候选池及 `bind_event` 共享同一绑定函数）。
+
+2. **Material 选中态 `button -> label` 翻转验收与导航到达期 `GoalAgent` 回退（`goal_oracle.py`、`android_runtime.py`）**
+   - `goal_oracle._selected_target(contract, after)` 在 `contract.widget_type in {'button', 'clickable'}` 且新页面同 `widget_id` 控件的 `resource_id` 与 `text` 保持完全一致、`selected is True or checked is True` 时，允许目标 `widget_type` 合法落入 `{'button', 'clickable', 'label'}`（Android Material Tab / 分段控件选中后常见为 `selected=True, clickable=False`），同时继续拒绝 `input` 等异构类型。
+   - `android_runtime._supports_goal_agent` 与 `_finish_goal` 在紧凑引导模式（`self._guidance_budget is not None`）下对 `contract.kind == 'target_selected'` 放开 `not is_navigation_function` 限制，保留动作前后的 `GoalObservation`。当确定性 `evaluate_goal` 返回 `UNKNOWN`、页面确已切换（`self.before is not None and page.state_id != self.before.state_id`）且原锚点未在原位达成选中态（例如弹窗式/溢出菜单导航项点击后打开新界面、原菜单项消失）时，自动回退 `_ask_goal_agent` 进行语义验收，避免真实到达却阻断后续 `follow_up` 与 `window_chain`。
+
+3. **共享/空 `resource_id` 具名列表项 `follow_up` 解封、清空控件过滤与三级接力（`guidance_evidence.py`、`guidance_follow_up.py`）**
+   - `guidance_follow_up._COMMIT_CONTROL` 在既有保存/提交/确认/删除等危险动词基础上，补充 `clear|reset|清除|清空`，避免 `follow_up` 在筛选或结果列表页误点清空查询/清除历史控件导致刚打开的内容状态回退。
+   - `guidance_follow_up.live_click_identity` 与 `guidance_evidence._destination_actions`：保留全页唯一 `package:id/...` 控件的原 `_family_action` 匹配通道；同时当可点击控件（属于当前被测应用包，非输入遮挡、非已选中、非家具与消极/提交控件）在当前 `PageSnapshot` 中拥有不带 `-N` 碰撞后缀的唯一 `widget_id` 且具备非空非泛化业务文本（`not label` 且无独立包名全页唯一 ID 的除外）时，允许为其派生带归一化标签的身份签名 `('labeled', activity, structure_str, resource_id or '', view_class, ActionKind.CLICK, normalized_label)`，并在 `previously_attempted` 中同时检查原 `_family_action` 与历史边被点视图（含自文本与子孙文本）对应的标签身份，防止对同一业务列表项重复点击；`_destination_actions` 以 `f"{resource or 'nores'}#{widget.widget_id}"` 区分同 `resource_id` 的不同具名结果项。
+   - `MAX_FOLLOW_UP_STEPS` 由 `2` 提升至 `3`，支持“主入口 -> 展开/列表页 -> 子详情 -> 表单闭环”的三级连贯探索。
+
+4. **多目标深层窗口接力（`MAX_WINDOW_GOALS = 3`）、重试成功后允许接力与全重试当前页优先（`android_runtime.py`）**
+   - `MAX_WINDOW_GOALS` 由 `2` 提升至 `3`，允许单次 `low_growth` 窗口在既有安全预算下完成至多 3 个已验证目标（至多 2 次 `window_chain`）。
+   - 用 `self._window_chain_pending: bool` 替换原一次性互斥锁 `_window_chain_used`：在窗口内未调用 `select(..., chain=True)` 消费前禁止重入连领 `claim_window_chain()`；`select(..., chain=True)` 触发时复位 `_window_chain_pending = False`；`claim_window_chain()` 移除 `or self._guidance_retry_used` 限制，仅检查 `self._guidance_budget is not None`、`not self.uncertain_write`、`not self._window_chain_pending`、`self._window_last_goal_passed`、`self._window_goals_completed < MAX_WINDOW_GOALS`、`self._guidance_retry_reason is None` 以及安全预算（`events_left >= 10` 且 `model_calls_left >= 4`）。
+   - `android_runtime.select(..., retry=True)` 时统一对 `guidance_shortlist` 传入 `prefer_current_page=True`，不再仅限 `utg_paths_exhausted`（覆盖 `goal_anchor_missing` 与 `selection_failed` 重试）。
+
+5. **短名单主动隔离死簇候选、降权导航型回退与 `dismiss_action` 词表补齐（`guidance_evidence.py`、`android_runtime.py`）**
+   - `guidance_evidence._DISMISS_ACTION` 补充识别一次性账号保留与延后确认、向上回退等通用表达：`stay\s+(?:logged|signed)\s+in\b`、`consider\s+it\s+later\b`、`remind\s+me\s+later\b`、`(?:back|return|navigate)\s+to\s+previous\b`。
+   - `_rank_guidance` 确保任何命中 `is_dismiss` 的候选（含 `"navigate to previous page"` 等导航前缀回退动作）均固定获得 `coverage_score=0`、`first_entry=False` 与 `unreached_navigation=False`，既不进入高分观察池，也不得抢占首选路由或孤岛脱困槽位。
+   - `guidance_shortlist` 在存在健康业务候选时直接预过滤 `route_failed_cluster=True` 的死簇候选；而 `dismiss_action=True` 在真实大候选池下会被 `_shortlist_tier` 沉至末尾并自然挤出 `limit=5` 前排，同时在名额未满的兜底情形下保留在末尾，保持向后兼容。
+
+6. **标签装饰符前缀与计数后缀容错的创建落库验证（`creation_workflow.py`、`reactive_form.py`、`android_runtime.py`）**
+   - 在 `creation_workflow.py` 新增通用辅助判定 `matches_confirmed_entry(observed_text, expected_value, prior_texts=())`：要求 `observed_text.strip()` 非空、不属于 `prior_texts`，且经以下任一严格边界等价变换后精确等于 `expected_value.strip()`：(a) 原样相等；(b) 剥离前导标签/项目符号装饰字符（`lstrip('#@•·*-–— \t')`）；(c) 剥离尾部括号纯数字计数（`re.sub(r'\s*[\(\[（【]\d+[\)\]）】]\s*$', '', text)`）。`creation_workflow.assess_creation`、`reactive_form.assess_reactive_form` 与 `android_runtime._assess_planned_form_submit` 统一复用该判定。
+
+7. **`ModelGoalOracle` 响应格式异常单次重试（`android_runtime.py`）**
+   - `_request_goal_verdict` 在紧凑引导模式下，当 `self.goal_agent.assess(...)` 抛出 `ResponseFormatError` 且 `self.state.budget.model_calls_left > 0` 时，同样执行单次消费预算重试并写入 `Oracle` 事件 `goal_verdict_format_retry`（与既有的 `goal_verdict_timeout_retry` 对称）。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

@@ -205,6 +205,24 @@ def creation_stage_ready(progress, state, page):
             and state.goal_id == progress.goal_id and _ready_form(progress, page, progress.value))
 
 
+def matches_confirmed_entry(observed_text, expected_value, prior_texts=()):
+    """Match confirmed entity text allowing common tag/bullet prefixes or trailing item counts."""
+    raw = (observed_text or '').strip()
+    expected = (expected_value or '').strip()
+    if not raw or not expected or raw in prior_texts:
+        return False
+    if raw == expected:
+        return True
+    stripped_prefix = raw.lstrip('#@•·*-–— \t')
+    if stripped_prefix == expected:
+        return True
+    stripped_count = re.sub(r'\s*[\(\[（【]\d+[\)\]）】]\s*$', '', raw).strip()
+    if stripped_count == expected:
+        return True
+    stripped_both = re.sub(r'\s*[\(\[（【]\d+[\)\]）】]\s*$', '', stripped_prefix).strip()
+    return stripped_both == expected
+
+
 def assess_creation(progress, state, page, evidence):
     form = progress.form
     action = state.last_action
@@ -215,7 +233,8 @@ def assess_creation(progress, state, page, evidence):
                  and action.kind == ActionKind.CLICK and action.widget_id == form.submit.widget_id
                  and not any(_find(page, widget) is not None for widget in (form.title, form.field))
                  and any(w.widget_type in {'label', 'button', 'clickable'} and not w.input_occluded
-                         and w.text.strip() == progress.value for w in page.widgets))
+                         and matches_confirmed_entry(w.text, progress.value, progress.prior_names)
+                         for w in page.widgets))
     return GoalAssessment(
         state.run_id, state.goal_id, state.state_version, action.action_id if action else None,
         'PASS' if valid else 'UNKNOWN',
