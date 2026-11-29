@@ -245,6 +245,7 @@ class AndroidRuntimeTest(unittest.TestCase):
                 encoding='utf-8').splitlines()]
             exec_row = next(row for row in trace if row['event'] == 'execution_record')
             self.assertEqual(exec_row['record']['execution_status'], 'EXECUTION_UNKNOWN')
+            self.assertIs(exec_row['uncertain_write'], True)
 
     def test_compact_readonly_click_with_missing_to_state_recovers_without_uncertain_write(self):
         with TemporaryDirectory() as folder:
@@ -266,6 +267,7 @@ class AndroidRuntimeTest(unittest.TestCase):
                 encoding='utf-8').splitlines()]
             execution, = [row for row in trace if row['event'] == 'execution_record']
             self.assertEqual(execution['record']['execution_status'], 'EXECUTION_UNKNOWN')
+            self.assertIs(execution['uncertain_write'], False)
             self.assertEqual(device.get_current_state.call_count, 2)
             self.assertFalse(runtime.uncertain_write)
             finished, = [row for row in trace if row['event'] == 'goal_finished']

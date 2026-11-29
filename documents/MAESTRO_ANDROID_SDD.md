@@ -456,6 +456,7 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - 在 `guidance_follow_up.py` 导出 `is_commit_control(widget, label='')`（复用 `_COMMIT_CONTROL` 与 `_control_name` 规则），并由 `live_click_identity` 直接复用。
    - 当重采样后 `device_state` 仍为 `None`（`record.execution_status == 'EXECUTION_UNKNOWN'`）时：若处于 `self._active_follow_up is not None`，**或**处于紧凑引导模式（`self._guidance_budget is not None`）下的纯只读非提交动作（`action.kind not in {ActionKind.TEXT, ActionKind.ENTER}`，无 `creation_progress` / `reactive_form_progress` / `_reactive_form_parent_goal_id`，`state.subgoals` 不含 `text:` / `generate:`，且 `self.before` 上目标控件存在、非 `editable`、不命中 `_is_submit_control` 与 `is_commit_control`），则保持 `execution_record` 为诚实的 `EXECUTION_UNKNOWN`，照常记入已尝试集合或标注簇函数已试，并以 `'UNKNOWN'`（`'Post-action UI observation unavailable after read-only action'`）正常收尾当前 `follow_up` 或主目标，**不置 `self.uncertain_write = True`**，交由原生策略 `Current State is None -> sleep(5) + BACK` 恢复界面后继续探索或窗口续链。
    - 反之，凡属 `event_log is None`、`device_state is not None` 但原生 `EventLog` 缺失/不匹配或无有效 `foreground_activity`、非紧凑独立模式，或任何文本输入/回车/创建/反应式表单/提交/删除/清空/重置类控件动作，仍严格置 `self.uncertain_write = True` 触发停轮保护。
+   - `InputManager: execution_record` 随 `record` 与 `evidence_ref` 显式输出 `uncertain_write: bool`（即 `self.uncertain_write`），使 Trace 消费端与诊断停轮规则（`outputs/timeplanner_stop_rules.py`）能够区分可恢复只读无观测（`EXECUTION_UNKNOWN` 且 `uncertain_write=False`）与真正存在写入/提交/证据风险的未知发送（`EXECUTION_UNKNOWN` 且 `uncertain_write=True`）。
 
 ## 运行和证据
 

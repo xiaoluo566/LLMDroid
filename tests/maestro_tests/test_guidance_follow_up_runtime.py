@@ -614,7 +614,9 @@ class TestGuidanceFollowUp:
         ))
 
         assert [row['status'] for row in self.records('goal_finished')] == ['PASS']
-        assert self.records('execution_record')[-1]['record']['execution_status'] == 'EXECUTION_UNKNOWN'
+        execution = self.records('execution_record')[-1]
+        assert execution['record']['execution_status'] == 'EXECUTION_UNKNOWN'
+        assert execution['uncertain_write'] is False
         assert device.get_current_state.call_count == 2
         completed, = self.records('follow_up_finished')
         assert (completed['status'], completed['reason']) == (

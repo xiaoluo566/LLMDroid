@@ -1061,7 +1061,8 @@ class AndroidRuntime:
         if record.execution_status == 'EXECUTION_UNKNOWN' and not recoverable_missing:
             self.uncertain_write = True
         self.state = self.state.apply_execution(record)
-        self.write('InputManager', 'execution_record', record=asdict(record), evidence_ref=evidence)
+        self.write('InputManager', 'execution_record', record=asdict(record),
+                   evidence_ref=evidence, uncertain_write=self.uncertain_write)
         if self._active_follow_up is not None:
             if not record.dispatched:
                 self.finish('BLOCKED', self._dispatch_block or 'follow_up_not_dispatched')
