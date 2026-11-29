@@ -695,3 +695,23 @@ class TestGuidanceFollowUp:
         assert self.runtime.uncertain_write is False
         assert self.records('execution_record')[-1]['record']['execution_status'] == 'OBSERVED'
         assert self.runtime.prepare(destination) is None
+
+    def test_historical_follow_up_options_rank_unique_resource_controls_ahead_of_empty_resource_tabs(self, monkeypatch):
+        def nores_tab(index, label):
+            view = fixture.view('unused', label)
+            view['resource_id'] = None
+            view['bounds'] = [[index * 60, 0], [index * 60 + 50, 50]]
+            return view
+
+        tabs = [nores_tab(idx, label) for idx, label in enumerate(('Day', 'Month', 'Week'))]
+        fab = fixture.view('fab_expand', 'Expand actions')
+        self.history = self.destination('historical', fab, *tabs)
+        parent = self.select(monkeypatch)
+        assert self.runtime._follow_up_options[0].resource_id == 'app:id/fab_expand'
+        destination = self.destination('actual', fab, *tabs)
+        self.report(parent, self.origin, destination, 'parent')
+
+        assert self.records('goal_finished')[0]['status'] == 'PASS'
+        child = self.runtime.prepare(destination)
+        assert child is not None
+        assert child.view['resource_id'] == 'app:id/fab_expand'

@@ -414,7 +414,11 @@ def _remaining_actions(utg, reached, attempted, destinations):
     counts, examples = zip(*(destinations[node] for node in reached))
     best = max((count for count in counts if count is not None), default=None)
     consistent = set(examples[0].values()).intersection(*(row.values() for row in examples[1:]))
-    ordered = sorted(consistent, key=lambda action: action.resource_id)
+    ordered = sorted(
+        consistent,
+        key=lambda action: (not bool(action.resource_id), action.resource_id,
+                            action.label.casefold(), action.widget_id),
+    )
     return (None if best == 0 and None in counts else best), tuple(ordered[:_FOLLOW_UP_LIMIT])
 
 

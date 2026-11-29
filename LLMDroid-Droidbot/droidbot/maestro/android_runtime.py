@@ -139,6 +139,7 @@ class AndroidRuntime:
         self._failed_guidance_routes = frozenset()
         self._recent_failed_guidance_routes = frozenset()
         self._route_failed_clusters = {}
+        self._route_failed_origins = {}
         self._restart_landing_states = set()
         self._verified_functions = frozenset()
         self._verified_entities = set()
@@ -432,8 +433,18 @@ class AndroidRuntime:
             source = sources_by_id.get(candidate.candidate_id)
             source_state_str = getattr(getattr(source, 'state', None), 'state_str', None)
             unreachable_after_restart = bool(not present and source_state_str and source_state_str in unreachable_states)
+            origin_degree_limit = self._route_failed_origins.get(candidate_origin(candidate))
+            current_origin_degree = (
+                self._origin_in_degree(candidate, source)
+                if not present and origin_degree_limit is not None else None
+            )
+            unrecovered_failed_origin = bool(
+                not present and origin_degree_limit is not None
+                and (current_origin_degree is None or current_origin_degree <= origin_degree_limit)
+            )
             route_failed_cluster = bool(
                 unreachable_after_restart
+                or unrecovered_failed_origin
                 or (not present and failed_cluster_count is not None
                     and cluster_counts.get(candidate.target_cluster_id, 0) <= failed_cluster_count)
             )
@@ -680,12 +691,38 @@ class AndroidRuntime:
                             self._route_failed_clusters.get(self.candidate.target_cluster_id, 0),
                             known_count,
                         )
+                    origin_key = candidate_origin(self.candidate)
+                    origin_degree = self._origin_in_degree(self.candidate)
+                    if origin_degree is not None:
+                        previous_degree = self._route_failed_origins.get(origin_key)
+                        self._route_failed_origins[origin_key] = (
+                            max(previous_degree, origin_degree) if previous_degree is not None else origin_degree
+                        )
                     landing = getattr(self.utg, 'last_state', None)
                     landing_str = getattr(landing, 'state_str', None)
                     if self._belongs(landing) and isinstance(landing_str, str) and landing_str:
                         self._restart_landing_states.add(landing_str)
                 self._guidance_retry_reason = reason
         self.finish('BLOCKED', reason, mark_attempted=False)
+
+    def _origin_in_degree(self, candidate, source=None):
+        """Return the incoming edge count for candidate's origin state in UTG, if known."""
+        graph = getattr(self.utg, 'G', None)
+        if graph is None or not hasattr(graph, 'in_degree'):
+            return None
+        source_state_str = getattr(getattr(source, 'state', None), 'state_str', None)
+        if isinstance(source_state_str, str) and source_state_str in graph:
+            return int(graph.in_degree(source_state_str))
+        try:
+            target_state_id = int(candidate.state_id)
+        except (TypeError, ValueError):
+            return None
+        for node, data in graph.nodes(data=True):
+            state = data.get('state') if isinstance(data, dict) else None
+            get_id = getattr(state, 'get_id', None)
+            if callable(get_id) and get_id() == target_state_id:
+                return int(graph.in_degree(node))
+        return None
 
     def plan_arrival_bridge(self, device_state):
         if (self.candidate is None or self.uncertain_write or not self._belongs(device_state)

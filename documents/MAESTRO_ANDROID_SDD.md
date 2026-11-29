@@ -462,8 +462,9 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 
 针对 TimePlanner（`timeplanner-phase4-20261129T201410Z`：`3,232` vs 先前 `3,546`）揭示的四类通用机制退化，严格限定在 §3.2 增补四项通用契约：
 
-1. **后续探索新显露/具名资源控件优先与多步前置控件全集隔离（`guidance_follow_up.py`、`android_runtime.py`）**
+1. **后续探索新显露/具名资源控件优先与多步前置控件全集隔离（`guidance_follow_up.py`、`guidance_evidence.py`、`android_runtime.py`）**
    - `live_follow_up_actions` 新增 `prefer_new_from_widget_ids=None` 参数，与 `prefer_new_from_resource_ids` 协同识别前置页面已存在的 `widget_id` / `resource_id` 集合：排序键先将新增显露控件（两者均未命中）置于前面，再排具有非空 `resource_id` 的独立业务控件，避免无 `resource_id` 背景 `TabLayout` 标签因字典序靠前抢占刚展开菜单项（如 `fab_act_log`）。
+   - `guidance_evidence._remaining_actions` 在聚合历史同构终点页的剩余可执行动作时，使用 `(not bool(action.resource_id), action.resource_id, action.label.casefold(), action.widget_id)` 排序，确保具名控件（如 `fab_expand_menu_button`）在历史 `follow_up_options` 中亦不被空 `resource_id` 标签抢占前位。
    - `_on_event_result` 发起第 2+ 步 `follow_up` 时同步传入 `exclude_widget_ids={widget.widget_id for widget in prior_page.widgets}`，与 `exclude_resource_ids=previous_resources` 一并隔离前置页面已有控件；`_finish_goal` 在 `single_revealed_click` 传入 `exclude_widget_ids` 并在 `navigation` 传入 `prefer_new_from_widget_ids`。
 
 2. **重启落点图可达性种子集校准（`guidance_evidence.py`、`android_runtime.py`）**
@@ -477,6 +478,10 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 4. **常规低增长窗口中容器创建与开窗提交表单排前（`guidance_evidence.py`、`goal_selection.py`）**
    - `_shortlist_tier` 在非重试模式（`not prefer_current_page`）下，紧随常规基础过滤层级之后优先排序 `container_creation=True` 或 `open_form_submit=True` 候选，使其稳定处于 `limit=5` 短名单前排而非末席；`prefer_current_page=True` 仍保持当前页直达最高优先。
    - `ModelGoalSelector.choose_guidance` 强化提示：当非重试窗口存在可达且未验证的 `container_creation` 或 `open_form_submit` 时，应优先选择该创建/提交入口（即使其 `exploration_priority` 较大或 `coverage_score` 为 `0`），打破主界面导航循环并打通深层数据流。
+
+5. **UTG 路径耗尽的源锚点跨窗口不可达记忆（`android_runtime.py`、`Phase 4.3b`）**
+   - 仅依赖 1 个窗口长度的 `_recent_failed_guidance_routes` 与 cluster 级 `_route_failed_clusters` 不足：当同簇新增其他状态使 cluster 状态数增长时，`utg.G` 中某具体失联源状态 `origin_state_str` 可能仍未获得任何新入边。
+   - `AndroidRuntime` 新增 `self._route_failed_origins: dict[tuple[str, str], int]`：在 `block_navigation` 因 `utg_paths_exhausted` 阻塞时记录 `candidate_origin(self.candidate) -> utg.G.in_degree(origin[0])`；后续窗口在 `_rank_guidance` 中，只要 `not present` 且 `origin` 在 `utg.G` 中的入度未严格增加（`current_in_degree <= recorded_in_degree`），该起源持续标记 `route_failed_cluster=True`，直到其源状态在 UTG 中获得新入边或直接回到当前页（`present=True`）。
 
 ## 运行和证据
 

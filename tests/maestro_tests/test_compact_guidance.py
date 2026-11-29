@@ -1167,3 +1167,101 @@ class TestCompactGuidance:
         assert all(name in instruction for name in ('current_page', 'dismiss_action', 'scroll_only'))
         assert re.search(r'route_actions\s*(?:==|=|:|为|等于|is)\s*0\b', instruction)
         assert re.search(r'必须优先|优先选择|must (?:choose|select|prefer)|prioriti[sz]e', instruction, re.I)
+
+    def test_exhausted_origin_stays_deprioritized_across_later_windows_until_utg_gains_new_incoming_edge(self):
+        import networkx as nx
+        from .test_guidance_follow_up_runtime import native_page
+        from maestro.android_bridge import GuidanceSource
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        launcher = native_page('s0', 'launcher', fixture.view('start', 'Start'), index=0)
+        main_a = native_page('s1', 'main', fixture.view('live_tab', 'Tools'), index=1)
+        dead_origin = native_page('s6', 'category', fixture.view('add_cat', 'Add category'), index=6)
+        cat_sibling = native_page('s7', 'category', fixture.view('other_cat', 'Other category'), index=7)
+        live_other = native_page('s8', 'stats', fixture.view('stats_tab', 'Statistics'), index=8)
+
+        dead_create = self.case.candidate(dead_origin, 'dead_create', 'add a category', cluster='3')
+        live_tab = self.case.candidate(main_a, 'live_tab', 'open tools', cluster='1')
+        stats_tab = self.case.candidate(live_other, 'stats_tab', 'open statistics', cluster='8')
+        sources = tuple(
+            GuidanceSource(candidate.candidate_id, page, page.views[0]['widget'])
+            for candidate, page in ((dead_create, dead_origin), (live_tab, main_a), (stats_tab, live_other))
+        )
+
+        def cluster(index, *members):
+            return SimpleNamespace(get_id=lambda: index, get_states=lambda: members)
+
+        utg = self.utg
+        utg.clusters = (cluster(1, main_a), cluster(3, dead_origin), cluster(8, live_other))
+        utg.G = nx.DiGraph()
+        utg.G.add_nodes_from(
+            (page.state_str, {'state': page})
+            for page in (launcher, main_a, dead_origin, cat_sibling, live_other)
+        )
+        utg.G.add_edge(launcher.state_str, dead_origin.state_str)
+        utg.G.add_edge(main_a.state_str, launcher.state_str)
+        utg.G.add_edge(main_a.state_str, live_other.state_str)
+        utg.transitions = []
+        utg.is_event_explored = lambda *_: False
+        utg.first_state = launcher
+        utg.last_state = main_a
+        utg.maestro_route_costs = lambda: {1: 0, 6: 3, 8: 2}
+
+        rankings = []
+        rank_guidance = self.runtime._rank_guidance
+
+        def record_rankings(*args, **kwargs):
+            ranked = rank_guidance(*args, **kwargs)
+            rankings.append(ranked[1])
+            return ranked
+
+        def shortlist():
+            request = self.backend.requests[-1]
+            assert request.role == 'goal_selection'
+            return [entry['candidate_id'] for entry in request.payload['candidates']]
+
+        evidence = {
+            dead_create.candidate_id: GuidanceEvidence(
+                'observed_transition', 1, follow_up_actions=(FollowUpAction(ActionKind.CLICK, 'w1', 'app:id/save', 'Save'),),
+            ),
+            live_tab.candidate_id: GuidanceEvidence('untried'),
+            stats_tab.candidate_id: GuidanceEvidence('untried'),
+        }
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence), \
+             patch.object(self.runtime, '_rank_guidance', side_effect=record_rankings):
+            self.backend.responses['goal_selection'] = {'candidate_id': dead_create.candidate_id}
+            assert self.select((dead_create, live_tab, stats_tab), main_a, sources=sources) == dead_create
+            self.runtime.block_navigation('utg_paths_exhausted')
+            assert self.runtime.claim_guidance_retry() is True
+
+            self.backend.responses['goal_selection'] = {'candidate_id': live_tab.candidate_id}
+            assert self.select((dead_create, live_tab, stats_tab), main_a, retry=True, sources=sources) == live_tab
+            self.runtime.finish('UNKNOWN', 'window 1 done', mark_attempted=False)
+
+            # Another state joins cluster 3, and Window 2 consumes _recent_failed_guidance_routes.
+            utg.clusters = (cluster(1, main_a), cluster(3, dead_origin, cat_sibling), cluster(8, live_other))
+            self.backend.responses['goal_selection'] = {'candidate_id': stats_tab.candidate_id}
+            assert self.select((dead_create, stats_tab), main_a, sources=sources) == stats_tab
+            assert rankings[-1][dead_create.candidate_id]['route_failed_cluster'] is True
+            assert dead_create.candidate_id not in shortlist()
+            self.runtime.finish('UNKNOWN', 'window 2 done', mark_attempted=False)
+
+            # Window 3: still no new incoming edge to dead_origin in utg.G -> still deprioritized.
+            self.backend.responses['goal_selection'] = {'candidate_id': live_tab.candidate_id}
+            assert self.select((dead_create, live_tab), main_a, sources=sources) == live_tab
+            w3_dead = rankings[-1][dead_create.candidate_id]
+            assert w3_dead['route_failed_cluster'] is True
+            assert (w3_dead['coverage_score'], w3_dead['exploration_priority'],
+                    w3_dead['low_visit_cluster']) == (0, 5, False)
+            assert dead_create.candidate_id not in shortlist()
+            self.runtime.finish('UNKNOWN', 'window 3 done', mark_attempted=False)
+
+            # New incoming edge to dead_origin in utg.G clears the origin failure lock.
+            utg.G.add_edge(main_a.state_str, dead_origin.state_str)
+            self.backend.responses['goal_selection'] = {'candidate_id': dead_create.candidate_id}
+            assert self.select((dead_create, live_tab), main_a, sources=sources) == dead_create
+            recovered = rankings[-1][dead_create.candidate_id]
+            assert recovered['route_failed_cluster'] is False
+            assert recovered['coverage_score'] > 0
+            assert dead_create.candidate_id in shortlist()
