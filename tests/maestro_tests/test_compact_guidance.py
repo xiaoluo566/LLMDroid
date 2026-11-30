@@ -1265,3 +1265,41 @@ class TestCompactGuidance:
             assert recovered['route_failed_cluster'] is False
             assert recovered['coverage_score'] > 0
             assert dead_create.candidate_id in shortlist()
+
+    def test_verified_singleton_navigation_marks_cross_language_alias_verified(self):
+        from dataclasses import replace
+        from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence
+        from maestro.schemas import ActionKind
+
+        zh_nav, live = self.candidate(1, 'schedule_button', "navigate to '日程' tab", fingerprint='main-zh')
+        zh_nav = replace(zh_nav, navigation_identity=(
+            'app/.Main', 'app:id/schedule_button', ('h1', 'android.widget.LinearLayout', '', None),
+        ))
+        self.utg.maestro_route_costs = lambda: {1: 0}
+        self.backend.responses['goal_selection'] = {'candidate_id': zh_nav.candidate_id}
+        assert self.select((zh_nav,), live) == zh_nav
+        self.runtime.state = self.runtime.state._updated(status=GoalStatus.PASS)
+        self.runtime.finish('PASS', 'verified by test fixture')
+
+        en_alias, next_live = self.candidate(2, 'schedule_button', "navigate to 'Schedule'", fingerprint='main-en')
+        en_alias = replace(en_alias, navigation_identity=(
+            'app/.Main', 'app:id/schedule_button', ('h2', 'android.widget.LinearLayout', '', None),
+        ))
+        other, _ = self.candidate(3, 'settings_btn', 'open settings', fingerprint='settings')
+        self.utg.maestro_route_costs = lambda: {2: 0, 3: 2}
+        evidence = {
+            en_alias.candidate_id: GuidanceEvidence(
+                'observed_transition', 12,
+                follow_up_actions=(FollowUpAction(ActionKind.CLICK, 'w1', 'app:id/filter', 'Filter'),),
+            ),
+            other.candidate_id: GuidanceEvidence('untried'),
+        }
+        self.backend.responses['goal_selection'] = {'candidate_id': other.candidate_id}
+        with patch('maestro.android_runtime.read_guidance_evidence', return_value=evidence):
+            assert self.select((en_alias, other), next_live) == other
+
+        offered = {row['candidate_id']: row for row in self.backend.requests[-1].payload['candidates']}
+        assert en_alias.candidate_id not in offered or (
+            offered[en_alias.candidate_id]['goal_verified'] is True
+            and offered[en_alias.candidate_id]['coverage_score'] == 0
+        )

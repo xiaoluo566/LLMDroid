@@ -1,6 +1,7 @@
 """Read exploration evidence without changing the UTG or autonomous policy."""
 from dataclasses import dataclass, replace
 from collections import Counter
+import itertools
 import re
 
 import networkx as nx
@@ -489,12 +490,13 @@ def read_guidance_evidence(utg, candidates, sources):
             for candidate in candidates if candidate.candidate_id in by_id}
 
 
-def _post_cold_start_landings(utg, package_name):
+def _cold_start_landings(utg, package_name):
+    first_str = getattr(getattr(utg, 'first_state', None), 'state_str', None)
     starts = []
     for transition in getattr(utg, 'transitions', ()) or ():
         if len(transition) < 3:
             continue
-        _, event, dst = transition[:3]
+        src, event, dst = transition[:3]
         if dst is None or _package_name(dst) != package_name:
             continue
         is_start = getattr(event, 'is_start_event', None)
@@ -503,16 +505,27 @@ def _post_cold_start_landings(utg, package_name):
                 or (isinstance(intent, str) and 'start' in intent and package_name in intent)):
             dst_str = getattr(dst, 'state_str', None)
             if dst_str:
-                starts.append(dst_str)
-    return tuple(starts[1:])
+                starts.append((getattr(src, 'state_str', None), dst_str))
+    if not starts:
+        return frozenset(), frozenset()
+    from_first = frozenset(dst for src, dst in starts if first_str and src == first_str)
+    initial = from_first or frozenset({starts[0][1]})
+    later = frozenset(dst for _, dst in starts[1:])
+    return initial, later
+
+
+def _post_cold_start_landings(utg, package_name):
+    return tuple(_cold_start_landings(utg, package_name)[1])
 
 
 def post_restart_unreachable_states(utg, restart_landing_states, package_name, clusters=None, *,
                                     current_state_str=None):
     """Find in-app UTG states unreachable from observed post-restart landing clusters."""
     graph = getattr(utg, 'G', None)
-    if (not restart_landing_states or not package_name
-            or not isinstance(graph, nx.DiGraph) or len(graph) < 3):
+    if not package_name or not isinstance(graph, nx.DiGraph) or len(graph) < 3:
+        return frozenset()
+    initial_landings, cold_start_landings = _cold_start_landings(utg, package_name)
+    if not restart_landing_states and not cold_start_landings:
         return frozenset()
     app_nodes = {
         node for node, data in graph.nodes(data=True)
@@ -521,7 +534,8 @@ def post_restart_unreachable_states(utg, restart_landing_states, package_name, c
     if not app_nodes:
         return frozenset()
     g_app = graph.subgraph(app_nodes)
-    landing_ids = set(restart_landing_states) | set(_post_cold_start_landings(utg, package_name))
+    landing_ids = set(restart_landing_states or ()) | set(cold_start_landings)
+    superseded_initial = initial_landings - landing_ids
     if current_state_str and current_state_str in g_app:
         landing_ids.add(current_state_str)
     seeds = {state_id for state_id in landing_ids if state_id in g_app}
@@ -531,13 +545,28 @@ def post_restart_unreachable_states(utg, restart_landing_states, package_name, c
             if not callable(get_states):
                 continue
             members = [getattr(state, 'state_str', None) for state in (get_states() or ())]
-            if any(member in landing_ids for member in members):
+            if (any(member in landing_ids for member in members)
+                    and not any(member in superseded_initial for member in members)):
                 seeds.update(member for member in members if member in g_app)
     if not seeds or not any(g_app.out_degree(seed) > 0 for seed in seeds):
         return frozenset()
     reachable = set(seeds)
     for seed in seeds:
         reachable.update(nx.descendants(g_app, seed))
+    first_str = getattr(getattr(utg, 'first_state', None), 'state_str', None)
+    if superseded_initial and isinstance(first_str, str) and first_str in graph:
+        for node in list(reachable):
+            if node in seeds or node == current_state_str:
+                continue
+            try:
+                shortest = nx.shortest_path(graph, first_str, node)
+            except (nx.NetworkXNoPath, nx.NodeNotFound):
+                continue
+            if any(step in seeds for step in shortest):
+                continue
+            simple_paths = itertools.islice(nx.all_simple_paths(graph, first_str, node, cutoff=10), 101)
+            if not any(any(step in seeds for step in path) for path in simple_paths):
+                reachable.remove(node)
     return frozenset(node for node in app_nodes if node not in reachable)
 
 
@@ -635,7 +664,8 @@ def _shortlist_tier(candidate, summary, *, unreached_first=False, prefer_current
 
 def _live_untried_candidate(ranked, existing):
     existing_ids = {c.candidate_id for c, _ in existing}
-    if any(s.get('current_page') and s.get('anchor_history') == 'untried'
+    if any(s.get('current_page')
+           and (s.get('anchor_history') == 'untried' or s.get('unreached_navigation'))
            and not s.get('dismiss_action') and not s.get('scroll_only')
            and not s.get('goal_verified') and not s.get('route_failed_cluster')
            for _, s in existing):
@@ -644,7 +674,7 @@ def _live_untried_candidate(ranked, existing):
         item for item in ranked
         if item[0].candidate_id not in existing_ids
         and item[1].get('current_page')
-        and item[1].get('anchor_history') == 'untried'
+        and (item[1].get('anchor_history') == 'untried' or item[1].get('unreached_navigation'))
         and not item[1].get('dismiss_action')
         and not item[1].get('scroll_only')
         and not item[1].get('goal_verified')
@@ -656,6 +686,7 @@ def _live_untried_candidate(ranked, existing):
         return None
     return min(alternatives, key=lambda item: (
         not item[1].get('first_entry', False),
+        not item[1].get('unreached_navigation', False),
         not is_navigation_function(item[0].function),
         item[1].get('exploration_priority', 5),
         item[1].get('route_actions', 0),
@@ -705,8 +736,8 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
             limit -= len(creation_slots)
         if limit > 1:
             reserved = _live_untried_candidate(ranked, (*observed, *creation_slots))
-            if reserved is None and not creation_slots:
-                reserved = _comparison_candidate(ranked, observed)
+            if reserved is None:
+                reserved = _comparison_candidate(ranked, (*observed, *creation_slots))
             if reserved is not None:
                 limit -= 1
         ranked = observed
@@ -732,6 +763,8 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
             ranked.remove(first_entry)
             chosen.append(first_entry)
     clusters = {candidate.target_cluster_id for candidate, _ in chosen}
+    nav_identities = {stable_navigation_identity(candidate.navigation_identity)
+                      for candidate, _ in chosen if candidate.navigation_identity}
     anchors = {(candidate.target_cluster_id, summary.get('anchor', {}).get('resource_id'))
                for candidate, summary in chosen if summary.get('anchor', {}).get('resource_id')}
     navigation_count = len(chosen)
@@ -742,21 +775,33 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
                     if not preserve_non_navigation or not is_navigation_function(c.function))
         best = min(eligible, key=lambda i: (
             *_shortlist_tier(ranked[i][0], ranked[i][1], prefer_current_page=prefer_current_page),
+            bool(ranked[i][0].navigation_identity)
+            and stable_navigation_identity(ranked[i][0].navigation_identity) in nav_identities,
             ranked[i][1]['exploration_priority'],
             not ranked[i][1].get('low_visit_cluster', False),
             -ranked[i][1]['coverage_score'],
             ranked[i][1]['navigation_no_transition_origins'] > 0,
             bool(ranked[i][1].get('anchor', {}).get('resource_id')) and
             (ranked[i][0].target_cluster_id, ranked[i][1]['anchor']['resource_id']) in anchors,
-            ranked[i][0].target_cluster_id in clusters, i))
+            ranked[i][0].target_cluster_id in clusters,
+            ranked[i][1].get('route_actions', 0),
+            -(ranked[i][1].get('untried_destination_actions') or 0),
+            i))
         candidate, summary = ranked.pop(best)
         chosen.append((candidate, summary))
         clusters.add(candidate.target_cluster_id)
+        if candidate.navigation_identity:
+            nav_identities.add(stable_navigation_identity(candidate.navigation_identity))
         if resource := summary.get('anchor', {}).get('resource_id'):
             anchors.add((candidate.target_cluster_id, resource))
         navigation_count += is_navigation_function(candidate.function)
+    live_unreached_reserved = bool(
+        reserved is not None and stagnant
+        and (not observed or reserved[1].get('current_page', False))
+        and (reserved[1].get('unreached_navigation', False) or reserved[1].get('first_entry', False))
+    )
     if reserved is not None:
-        if not observed and stagnant and reserved[1].get('unreached_navigation'):
+        if live_unreached_reserved:
             chosen.insert(0, reserved)
         else:
             chosen.append(reserved)
@@ -764,18 +809,23 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
         chosen.extend(creation_slots)
     chosen.sort(key=lambda item: _shortlist_tier(
         item[0], item[1],
-        unreached_first=bool(stagnant and not observed and item[1].get('unreached_navigation', False)),
+        unreached_first=bool(
+            stagnant and (not observed or item[1].get('current_page', False))
+            and (item[1].get('unreached_navigation', False) or item[1].get('first_entry', False))
+        ),
         prefer_current_page=prefer_current_page,
     ))
     return tuple(chosen)
 
 
 def _comparison_candidate(ranked, observed):
+    existing_ids = {c.candidate_id for c, _ in observed}
     observed_anchors = {stable_navigation_identity(c.navigation_identity)
                         for c, _ in observed if c.navigation_identity}
     alternatives = []
     for candidate, summary in ranked:
-        if (summary['coverage_score'] > 0 or summary['goal_verified'] or summary['recent_route_failure']
+        if (candidate.candidate_id in existing_ids
+                or summary['coverage_score'] > 0 or summary['goal_verified'] or summary['recent_route_failure']
                 or summary.get('dismiss_action') or summary.get('route_failed_cluster')
                 or summary.get('scroll_only')
                 or (candidate.navigation_identity

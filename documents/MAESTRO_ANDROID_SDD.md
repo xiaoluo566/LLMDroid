@@ -483,6 +483,27 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
    - 仅依赖 1 个窗口长度的 `_recent_failed_guidance_routes` 与 cluster 级 `_route_failed_clusters` 不足：当同簇新增其他状态使 cluster 状态数增长时，`utg.G` 中某具体失联源状态 `origin_state_str` 可能仍未获得任何新入边。
    - `AndroidRuntime` 新增 `self._route_failed_origins: dict[tuple[str, str], int]`：在 `block_navigation` 因 `utg_paths_exhausted` 阻塞时记录 `candidate_origin(self.candidate) -> utg.G.in_degree(origin[0])`；后续窗口在 `_rank_guidance` 中，只要 `not present` 且 `origin` 在 `utg.G` 中的入度未严格增加（`current_in_degree <= recorded_in_degree`），该起源持续标记 `route_failed_cluster=True`，直到其源状态在 UTG 中获得新入边或直接回到当前页（`present=True`）。
 
+### Phase 4.4 增补契约：冷启动着陆迁移的前置不可达剪枝、跨簇单例导航验收共享、未达顶级导航优先与重试后双目标续链（`guidance_evidence.py`、`android_runtime.py`、`goal_selection.py`）
+
+针对 TimePlanner（`225300Z`：`3,178` vs `101000Z`：`3,546`）以及 Wikipedia / Fing 历史 Trace 揭示的四项共性短板，在 §3.2 新增并对齐四项通用契约：
+
+1. **冷启动着陆迁移的前置不可达激活与被替代初启分支简单路径剪枝（`guidance_evidence.py`）**
+   - `_cold_start_landings(utg, package_name)` 返回 `(initial_landings, later_landings)`，分别记录首发着陆与后续冷启动着陆状态（`_post_cold_start_landings` 保留兼容封装返回 `tuple(later_landings)`）。
+   - `post_restart_unreachable_states` 只要检测到非空 `restart_landing_states` 或非空 `later_landings` 即激活可达性分析，不再在首个低增长窗口因 `restart_landing_states` 为空而直接早退。
+   - 当某簇同时包含已被后续冷启动替代的初始着陆态（`superseded_initial = initial_landings - landing_ids`）与后续着陆态时，不再将该簇整体并入 `seeds`；且对初步可达集额外校验从 `utg.first_state` 出发的 `cutoff=10` 简单路径（前 `101` 条，与 DroidBot `utg.generate_paths` 保持一致）：若最短路径与这 `101` 条简单路径均未经过 `seeds`，则从 `reachable` 剔除，提前隔离冷启动前死分支（如一次性引导创建页）。
+
+2. **跨簇双语单例导航验收共享与短名单单例去重、未探索动作数破平（`android_runtime.py`、`guidance_evidence.py`）**
+   - `AndroidRuntime` 新增 `self._verified_navigation_identities: set[tuple]`：在 `finish('PASS', ...)` 时对具名导航候选同步写入 `stable_navigation_identity(candidate.navigation_identity)`；在 `_rank_guidance` 中若候选满足 `navigation_key is not None` 且其 `stable_navigation_identity` 已验证，则标记 `verified=True`（即 `goal_verified=True`、`coverage_score=0`），阻止同一底层按钮因中英文双语摘要不同而跨簇重复回跳已探索标签页。
+   - `guidance_shortlist` 维护 `nav_identities` 集合，对共享相同 `stable_navigation_identity` 的跨簇别名候选按后置去重键降序排至其他独立候选之后；同时在同分（`-coverage_score` 相等）破平时纳入 `-(summary.get('untried_destination_actions') or 0)`，优先推进未尝试后续动作更丰富的页面。
+
+3. **滞留簇中的当前页未达顶级导航保留与引导选择优先（`guidance_evidence.py`、`goal_selection.py`、`android_runtime.py`）**
+   - `_live_untried_candidate` 与 `guidance_shortlist` 在 `stagnant=True` 且存在正分已访问候选时，将当前页（`current_page=True`）尚未成功进入过目的页的 `unreached_navigation` 或 `first_entry` 纳入保底保留槽并允许置顶（`_shortlist_tier` `unreached_first` 条件放宽为 `not observed or item[1].get('current_page', False)`）；且 `if reserved is None:` 不再因单条 `creation_slots` 而屏蔽保留槽。
+   - `ModelGoalSelector.choose_guidance` 新增提示：存在 `current_page=True` 且未验证的 `first_entry` 或 `unreached_navigation` 顶级导航入口时（且无未验证 `container_creation` / `open_form_submit`），应优先解锁全新子树而非重访 `navigation_success_origins > 0` 页面（并保留零正分回退句式兼容性）。
+   - `select(..., chain=True)` 在 `_destination_has_fresh_work` 为真时仅保留零跳非导航入口或零跳 `first_entry` / `unreached_navigation` 入口，防止在刚解锁页面上误切回已访问底部导航标签。
+
+4. **预导航阻塞重试后的双目标续链恢复（`android_runtime.py`）**
+   - `claim_window_chain()` 移除 `or self._guidance_retry_used` 一票否决：只要当窗口尚无目标真正写入/通过后的不确定状态，且已通过目标数 `_window_goals_completed < MAX_WINDOW_GOALS`（`2`）、当前最后一项目标 `PASS` 且预算满足 `events_left >= 10` 与 `model_calls_left >= 4`，即便首目标因 `utg_paths_exhausted` / `goal_anchor_missing` 重试切换后成功，仍可续链第 2 项目标直至达到窗口上限 `2`。
+
 ## 运行和证据
 
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。

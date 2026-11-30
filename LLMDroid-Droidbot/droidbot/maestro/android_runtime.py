@@ -21,7 +21,8 @@ from .decision_backend import ResponseFormatError
 from .goal_agent import GoalObservation, ModelGoalOracle
 from .goal_selection import (GoalSelectionOutcome, ModelGoalSelector, _is_timeout_error, bound_single_step,
                              candidate_is_already_satisfied, deduplicate_candidates,
-                             is_navigation_function, navigation_action_key, step_binding)
+                             is_navigation_function, navigation_action_key,
+                             stable_navigation_identity, step_binding)
 from .guidance_evidence import (GuidanceEvidence, attach_navigation_identities, cluster_state_counts, dismiss_action, guidance_shortlist,
                                live_navigation_controls, live_navigation_matches, post_restart_unreachable_states,
                                read_guidance_evidence, stale_ephemeral_anchor, stagnant_clusters, verification_key)
@@ -142,6 +143,7 @@ class AndroidRuntime:
         self._route_failed_origins = {}
         self._restart_landing_states = set()
         self._verified_functions = frozenset()
+        self._verified_navigation_identities = set()
         self._verified_entities = set()
         self._planned_form_passed = False
         self._unavailable_targets = {}
@@ -281,7 +283,13 @@ class AndroidRuntime:
                          or summaries[c.candidate_id]['low_visit_cluster'])
                 )
                 if self._destination_has_fresh_work(current, page, stagnant, clusters):
-                    candidates = tuple(c for c in candidates if summaries[c.candidate_id]['route_actions'] == 0)
+                    candidates = tuple(
+                        c for c in candidates
+                        if summaries[c.candidate_id]['route_actions'] == 0
+                        and (not is_navigation_function(c.function)
+                             or summaries[c.candidate_id]['first_entry']
+                             or summaries[c.candidate_id]['unreached_navigation'])
+                    )
                     if not candidates:
                         self.write('Planner', 'window_chain_skipped', reason='fresh_destination_preserved')
                         return None
@@ -427,7 +435,12 @@ class AndroidRuntime:
                                  'reason': problem or 'no_known_utg_path'})
                 continue
             anchor = next(w for w in candidate.widgets if w.widget_id == candidate.target_widget_id)
-            verified = verification_key(candidate) in self._verified_functions
+            verified = (
+                verification_key(candidate) in self._verified_functions
+                or (navigation_key is not None and candidate.navigation_identity is not None
+                    and stable_navigation_identity(candidate.navigation_identity)
+                    in self._verified_navigation_identities)
+            )
             recent_route_failure = not present and key in self._recent_failed_guidance_routes
             failed_cluster_count = self._route_failed_clusters.get(candidate.target_cluster_id)
             source = sources_by_id.get(candidate.candidate_id)
@@ -619,7 +632,6 @@ class AndroidRuntime:
                 or self._window_chain_pending
                 or not self._window_last_goal_passed
                 or self._window_goals_completed >= MAX_WINDOW_GOALS
-                or self._guidance_retry_used
                 or self._guidance_retry_reason is not None
                 or self._guidance_budget.events_left < 10
                 or self._guidance_budget.model_calls_left < 4):
@@ -822,6 +834,11 @@ class AndroidRuntime:
             raise ValueError('Goal PASS requires a verified goal assessment')
         if status == 'PASS' and self.candidate is not None:
             self._verified_functions |= {verification_key(self.candidate)}
+            if (navigation_action_key(self.candidate) is not None
+                    and self.candidate.navigation_identity is not None):
+                self._verified_navigation_identities.add(
+                    stable_navigation_identity(self.candidate.navigation_identity)
+                )
             if (self.creation_progress is not None or self.reactive_form_progress is not None
                     or self._planned_form_passed):
                 entity = (creation_entity(self.candidate.function)

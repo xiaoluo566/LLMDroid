@@ -115,7 +115,7 @@ def complete_window_navigation(case, monkeypatch, name, *, index, retry=False, c
     assert runtime.prepare(selected) is None
 
 
-def test_window_chain_is_blocked_after_retry_even_when_retry_passes(monkeypatch):
+def test_window_chain_allows_second_goal_after_retry_passes_then_stops_at_cap(monkeypatch):
     case = follow_up.TestGuidanceFollowUp()
     case.setup_method()
     try:
@@ -127,6 +127,12 @@ def test_window_chain_is_blocked_after_retry_even_when_retry_passes(monkeypatch)
 
         assert [row['status'] for row in case.records('goal_finished')] == ['BLOCKED', 'PASS']
         assert len(case.records('guidance_retry')) == 1
+        assert runtime._window_goals_completed == 1
+        runtime._guidance_budget = replace(runtime._guidance_budget, events_left=12, model_calls_left=6)
+        assert runtime.claim_window_chain() is True
+        complete_window_navigation(case, monkeypatch, 'log', index=6, chain=True)
+        assert [row['status'] for row in case.records('goal_finished')] == ['BLOCKED', 'PASS', 'PASS']
+        assert runtime._window_goals_completed == 2
         assert runtime.claim_window_chain() is False
     finally:
         case.teardown_method()
@@ -390,3 +396,68 @@ def test_policy_chains_after_pass_or_returns_to_explore(window, has_candidate, e
         policy.utg.get_paths.assert_called_once_with(target_state_id=9)
     else:
         assert arrival.mode() == navigation.Mode.EXPLORE
+
+
+def test_chain_fresh_destination_excludes_visited_live_navigation_but_keeps_unreached_tab(window, monkeypatch):
+    case, _, _ = window
+    runtime = case.runtime
+    runtime._guidance_budget = replace(runtime._guidance_budget, events_left=12, model_calls_left=6)
+    current = destination_with_live_work(case)
+    visited_nav = replace(
+        chain_candidate(case, 'schedule_tab', 4),
+        function="navigate to 'Schedule'",
+        target_cluster_id='2',
+        navigation_identity=('app/.Main', 'app:id/schedule_tab', ('native',)),
+    )
+    unreached_nav = replace(
+        chain_candidate(case, 'misc', 5),
+        function="navigate to 'Miscellaneous'",
+        target_cluster_id='2',
+        navigation_identity=('app/.Main', 'app:id/misc', ('native',)),
+    )
+    option = FollowUpAction(ActionKind.CLICK, 'next', 'app:id/next_entry', 'Next entry')
+    evidence = {
+        visited_nav.candidate_id: GuidanceEvidence(
+            'observed_transition', 10, follow_up_actions=(option,), navigation_success_origins=1,
+        ),
+        unreached_nav.candidate_id: GuidanceEvidence('attempted', navigation_success_origins=0),
+    }
+    monkeypatch.setattr(
+        'maestro.android_runtime.read_candidate_pool',
+        lambda *args, **kwargs: CandidatePool((), (visited_nav, unreached_nav)),
+    )
+    monkeypatch.setattr('maestro.android_runtime.read_guidance_evidence', lambda *args: evidence)
+    case.case.utg.maestro_route_costs = lambda: {4: 0, 5: 0}
+    case.backend.responses['goal_selection'] = {'candidate_id': unreached_nav.candidate_id}
+
+    assert runtime.select(case.case.utg, current_state=current, chain=True) == unreached_nav
+    offered = case.backend.requests[-1].payload['candidates']
+    assert [row['candidate_id'] for row in offered] == [unreached_nav.candidate_id]
+
+    monkeypatch.setattr(
+        'maestro.android_runtime.read_candidate_pool',
+        lambda *args, **kwargs: CandidatePool((), (visited_nav,)),
+    )
+    assert runtime.select(case.case.utg, current_state=current, chain=True) is None
+    assert case.records('window_chain_skipped')[-1]['reason'] == 'fresh_destination_preserved'
+
+
+def test_choose_guidance_prioritizes_current_page_unreached_or_first_entry_navigation_over_revisiting(window):
+    from maestro.decision_backend import FakeDecisionBackend
+    from maestro.goal_selection import ModelGoalSelector
+
+    case, _, _ = window
+    unreached = replace(chain_candidate(case, 'misc', 2), function="navigate to 'Miscellaneous'")
+    visited = replace(chain_candidate(case, 'schedule', 3), function="navigate to 'Schedule'")
+    backend = FakeDecisionBackend({'goal_selection': {'candidate_id': unreached.candidate_id}})
+    summaries = (
+        (visited, {'candidate_id': visited.candidate_id, 'current_page': True, 'coverage_score': 3.0,
+                   'unreached_navigation': False, 'first_entry': False, 'navigation_success_origins': 2}),
+        (unreached, {'candidate_id': unreached.candidate_id, 'current_page': True, 'coverage_score': 0.0,
+                     'unreached_navigation': True, 'first_entry': False, 'navigation_success_origins': 0}),
+    )
+    ModelGoalSelector(backend).choose_guidance(case.runtime.run_id, summaries, Budget(), 'choose')
+    instruction = backend.requests[0].payload['instruction']
+    assert 'navigation_success_origins' in instruction
+    assert 'first_entry' in instruction and 'unreached_navigation' in instruction
+    assert '当前页未达导航' in instruction or '解锁全新' in instruction

@@ -993,3 +993,95 @@ def test_dismiss_action_covers_compound_skip_or_consider_later_phrases():
     assert [phrase for phrase in ('skip or consider account creation later', 'skip for now',
                                   'skip this step', 'skip account setup', 'consider signing up later')
             if not dismiss_action(phrase, None)] == []
+
+
+def test_post_restart_unreachable_states_activates_from_cold_starts_and_prunes_superseded_branch():
+    from maestro.guidance_evidence import post_restart_unreachable_states
+
+    launcher0 = state('s0', 'launcher', (), app='launcher')
+    launcher1 = state('s66', 'launcher', (), app='launcher')
+    onboard1 = state('s1', 'onboarding', ())
+    tut_step = state('s3', 'tutorial', ())
+    dead_cat = state('s5', 'dead-category', ())
+    dismiss_tut = state('s16', 'dismiss-tut', ())
+    main_hub = state('s10', 'main-hub', ())
+    live_cat = state('s17', 'live-category', ())
+    graph = nx.DiGraph()
+    graph.add_nodes_from((page.state_str, {'state': page}) for page in (
+        launcher0, launcher1, onboard1, tut_step, dead_cat, dismiss_tut, main_hub, live_cat,
+    ))
+    graph.add_edges_from([
+        ('s0', 's1'), ('s1', 's3'), ('s3', 's5'),
+        ('s3', 's16'), ('s16', 's10'), ('s10', 's17'), ('s10', 's3'),
+        ('s66', 's10'),
+    ])
+    start1 = SimpleNamespace(intent='am start app/.Main', is_start_event=lambda: True)
+    start2 = SimpleNamespace(intent='am start app/.Main', is_start_event=lambda: True)
+
+    def cluster(index, *members):
+        return SimpleNamespace(get_id=lambda: index, get_states=lambda: members)
+
+    utg = SimpleNamespace(
+        first_state=launcher0,
+        G=graph,
+        clusters=(cluster(1, onboard1, dead_cat, main_hub, live_cat),),
+        transitions=[(launcher0, start1, onboard1), (launcher1, start2, main_hub)],
+    )
+
+    unreachable = post_restart_unreachable_states(utg, frozenset(), 'app', utg.clusters)
+
+    assert {'s1', 's5'} <= unreachable
+    assert 's10' not in unreachable
+    assert 's17' not in unreachable
+
+
+def test_shortlist_promotes_live_unreached_nav_deduplicates_singleton_nav_and_breaks_ties_by_untried_count():
+    from maestro.guidance_evidence import guidance_shortlist
+
+    base = candidate()
+    shared_nav = ('app/.Main', 'app:id/control_button', ('h1', 'android.widget.LinearLayout', '', None))
+    alias_nav = ('app/.Main', 'app:id/control_button', ('h2', 'android.widget.LinearLayout', '', None))
+    live_unreached = replace(
+        base, candidate_id='live_unreached', function="navigate to 'Miscellaneous'", target_cluster_id='1',
+        navigation_identity=('app/.Main', 'app:id/misc_button', ('h0', 'android.widget.LinearLayout', '', None)),
+    )
+    visited_b = replace(
+        base, candidate_id='visited_b', function="navigate to 'Control'", target_cluster_id='2',
+        navigation_identity=shared_nav,
+    )
+    visited_b_zh = replace(
+        base, candidate_id='visited_b_zh', function="navigate to '控制'", target_cluster_id='3',
+        navigation_identity=alias_nav,
+    )
+    visited_a = replace(
+        base, candidate_id='visited_a', function='open get started', target_cluster_id='4',
+    )
+    distinct_c = replace(
+        base, candidate_id='distinct_c', function='open settings', target_cluster_id='5',
+    )
+    summaries = {
+        'live_unreached': _shortlist_summary(
+            route=0, score=0, priority=3, unreached_navigation=True, untried_destination_actions=None,
+        ),
+        'visited_b': _shortlist_summary(
+            route=0, score=3.0, priority=0, untried_destination_actions=23,
+        ),
+        'visited_b_zh': _shortlist_summary(
+            route=0, score=3.0, priority=0, untried_destination_actions=23,
+        ),
+        'visited_a': _shortlist_summary(
+            route=0, score=3.0, priority=0, untried_destination_actions=11,
+        ),
+        'distinct_c': _shortlist_summary(
+            route=4, score=0.5, priority=0, untried_destination_actions=5,
+        ),
+    }
+
+    picked = guidance_shortlist(
+        (live_unreached, visited_a, visited_b, visited_b_zh, distinct_c),
+        summaries, limit=4, stagnant=True,
+    )
+
+    assert [item.candidate_id for item, _ in picked] == [
+        'live_unreached', 'visited_b', 'visited_a', 'distinct_c',
+    ]
