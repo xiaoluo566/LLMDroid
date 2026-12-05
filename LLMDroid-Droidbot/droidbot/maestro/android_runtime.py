@@ -27,10 +27,10 @@ from .goal_selection import (FrozenGoal, GoalCandidate, GoalSelectionOutcome, Mo
                              stable_navigation_identity, step_binding)
 from .guidance_evidence import (FollowUpAction, GuidanceEvidence, attach_navigation_identities,
                                cluster_state_counts, dismiss_action, effective_route_cost, guidance_shortlist,
+                               is_external_risk_control,
                                live_navigation_controls, live_navigation_matches, post_restart_unreachable_states,
                                read_guidance_evidence, stale_ephemeral_anchor, stagnant_clusters, verification_key)
-from .guidance_follow_up import (GuidanceFollowUp, is_commit_control, live_click_identity,
-                                 live_follow_up_actions, previously_attempted)
+from .guidance_follow_up import GuidanceFollowUp, is_commit_control, live_follow_up_actions
 from .goal_oracle import (NO_GOAL_RULE, GoalAssessment, freeze_goal_contract,
                           evaluate_goal, apply_goal_assessment)
 from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
@@ -46,7 +46,7 @@ from .session import create_goal_state
 from .subtree_frontier import (MAX_BACKTRACKS, MAX_FRONTIER_DEPTH, MAX_SCROLLS_PER_FRAME,
                                MAX_SIBLINGS_BY_DEPTH, MAX_SUBTREE_ACTIONS, STALL_BREAKER_LIMIT,
                                FrontierAction, FrontierFrame, FrontierPlanner, SubtreeFrontierSession,
-                               _form_submit_widget_ids, discover_frontier_actions)
+                               discover_frontier_actions, is_frontier_action_live, is_peer_tab_switch)
 from .trace import JsonlTrace
 
 
@@ -155,6 +155,8 @@ class AndroidRuntime:
         self._restart_landing_states = set()
         self._verified_functions = frozenset()
         self._verified_navigation_identities = set()
+        self._last_sources_by_id = {}
+        self._navigation_dispatch_counts = Counter()
         self._verified_entities = set()
         self._planned_form_passed = False
         self._unavailable_targets = {}
@@ -294,6 +296,7 @@ class AndroidRuntime:
         coverage_candidate_count = first_entry_candidate_count = 0
         if compact and not ambiguous_ids:
             if chain:
+                skip_reason = 'no_eligible_chain_candidates'
                 candidates = tuple(
                     c for c in candidates
                     if summaries[c.candidate_id]['route_actions'] <= 3
@@ -320,9 +323,7 @@ class AndroidRuntime:
                              or summaries[c.candidate_id]['first_entry']
                              or summaries[c.candidate_id]['unreached_navigation'])
                     )
-                    if not candidates:
-                        self.write('Planner', 'window_chain_skipped', reason='fresh_destination_preserved')
-                        return None
+                    skip_reason = 'fresh_destination_preserved'
                 high_impact = tuple(
                     c for c in candidates
                     if (summaries[c.candidate_id]['coverage_score'] > 0
@@ -335,7 +336,13 @@ class AndroidRuntime:
                 if high_impact:
                     candidates = high_impact
                 if not candidates:
-                    self.write('Planner', 'window_chain_skipped', reason='no_eligible_chain_candidates')
+                    if (self.state is None and self._guidance_pending is None
+                            and not self._window_live_fallback_used and self._guidance_budget.events_left >= 10
+                            and page is not None and current_state_id is not None):
+                        fallback = self._activate_live_frontier(current, page, current_state_id, allow_transit=True)
+                        if fallback is not None:
+                            return fallback
+                    self.write('Planner', 'window_chain_skipped', reason=skip_reason)
                     return None
             coverage_candidate_count = sum(summaries[c.candidate_id]['coverage_score'] > 0
                                            for c in candidates)
@@ -367,7 +374,8 @@ class AndroidRuntime:
             return None
         if compact and not chain and not self._window_live_fallback_used and page is not None:
             needs_fallback = (not candidates if not retry else not any(
-                summary['current_page'] and not summary['dismiss_action'] for _, summary in summaries))
+                summary['current_page'] and not summary['dismiss_action'] and not summary['scroll_only']
+                for _, summary in summaries))
             if needs_fallback and current_state_id is not None:
                 fallback = self._activate_live_frontier(current, page, current_state_id)
                 if fallback is not None:
@@ -456,12 +464,13 @@ class AndroidRuntime:
         self._frontier_seen_resources.update(resources)
         return novel
 
-    def _activate_live_frontier(self, state, page, state_id):
+    def _activate_live_frontier(self, state, page, state_id, *, allow_transit=True):
         budget = self._guidance_budget
         if budget.events_left <= 0:
             return None
         actions = discover_frontier_actions(
             state, page, self.utg, self._attempted_follow_ups, allow_search=budget.model_calls_left > 0,
+            allow_transit=allow_transit, exhausted_hubs=self._frontier_exhausted_hubs,
         )
         if not actions:
             return None
@@ -484,12 +493,35 @@ class AndroidRuntime:
                    live_action_count=len(actions))
         return candidate
 
+    def _live_same_cluster_click_matches(self, candidate, current_state, page, sources_by_id, clusters=None):
+        if (page is None or not self._belongs(current_state) or candidate.run_id != page.run_id
+                or is_navigation_function(candidate.function)
+                or bound_single_step(candidate) != f'click:{candidate.target_widget_id}'):
+            return False
+        source = sources_by_id.get(candidate.candidate_id)
+        source_state = getattr(source, 'state', None)
+        if getattr(source_state, 'foreground_activity', None) != current_state.foreground_activity:
+            return False
+        current_cluster = self._observed_cluster_id(current_state, clusters)
+        if current_cluster is None or current_cluster != candidate.target_cluster_id:
+            return False
+        widget = next((widget for widget in page.widgets if widget.widget_id == candidate.target_widget_id), None)
+        if (widget is None or not widget.resource_id
+                or not widget.resource_id.startswith(f'{self.app.package_name}:id/')):
+            return False
+        return (sum(view.get('resource_id') == widget.resource_id
+                    for view in current_state.views if view.get('visible')) == 1
+                and not is_commit_control(widget, candidate.function)
+                and not dismiss_action(candidate.function, widget.resource_id)
+                and anchor_problem(candidate, page, ((ActionKind.CLICK, candidate.target_widget_id),)) is None)
+
     def _rank_guidance(self, candidates, page, current_id, costs, source_ranks, evidence, current=None,
                        stagnant=None, *, sources=(), clusters=None):
         if stagnant is None:
             stagnant = stagnant_clusters(self.utg)
         all_clusters = clusters if clusters is not None else getattr(self.utg, 'clusters', ())
         sources_by_id = {source.candidate_id: source for source in sources}
+        self._last_sources_by_id = sources_by_id
         cluster_counts = cluster_state_counts(self.utg, clusters)
         unreachable_states = post_restart_unreachable_states(
             self.utg, self._restart_landing_states, self.app.package_name, clusters=all_clusters,
@@ -503,8 +535,10 @@ class AndroidRuntime:
         for candidate in candidates:
             rank = source_ranks[candidate.candidate_id]
             state_id = int(candidate.state_id)
-            present = page is not None and (state_id == current_id or
-                      live_navigation_matches(candidate, page, controls))
+            present = page is not None and (
+                state_id == current_id or live_navigation_matches(candidate, page, controls)
+                or self._live_same_cluster_click_matches(candidate, current, page, sources_by_id, clusters=all_clusters)
+            )
             step = bound_single_step(candidate) if present else None
             operations = (step_binding(step),) if step else ()
             problem = anchor_problem(candidate, page, operations) if present else None
@@ -526,6 +560,11 @@ class AndroidRuntime:
                 or (navigation_key is not None and candidate.navigation_identity is not None
                     and stable_navigation_identity(candidate.navigation_identity)
                     in self._verified_navigation_identities)
+                or (navigation_key is not None and (
+                    self._navigation_dispatch_counts[navigation_key] >= 2
+                    or (self._navigation_dispatch_counts[navigation_key] >= 1
+                        and candidate.target_cluster_id in self._frontier_exhausted_hubs)
+                ))
             )
             recent_route_failure = not present and key in self._recent_failed_guidance_routes
             failed_cluster_count = self._route_failed_clusters.get(candidate.target_cluster_id)
@@ -548,6 +587,7 @@ class AndroidRuntime:
                     and cluster_counts.get(candidate.target_cluster_id, 0) <= failed_cluster_count)
             )
             is_dismiss = dismiss_action(candidate.function, anchor.resource_id)
+            external_risk = is_external_risk_control(anchor.resource_id, candidate.function, anchor.text)
             deprioritized = verified or recent_route_failure or route_failed_cluster
             priority = value.priority(deprioritized)
             follow_up = value.follow_up_actions
@@ -562,6 +602,8 @@ class AndroidRuntime:
                 score *= 1.25
             if saturated_hub:
                 score *= 0.5
+            if external_risk:
+                score *= 0.25
             first_entry = bool(navigation_key and not deprioritized and not is_dismiss
                                and value.anchor_history == 'untried')
             anchor_missing_cluster = bool(
@@ -617,6 +659,7 @@ class AndroidRuntime:
                 'coverage_score': score,
                 'unvisited_module': unvisited_module,
                 'saturated_hub': saturated_hub,
+                'external_risk': external_risk,
                 'first_entry': first_entry,
                 'in_stagnant_cluster': in_stagnant,
                 'unreached_navigation': bool(navigation_key and not deprioritized and not is_dismiss
@@ -780,7 +823,8 @@ class AndroidRuntime:
             controls = live_navigation_controls(device_state, page)
         except (OSError, ValueError):
             return False
-        return (live_navigation_matches(self.candidate, page, controls)
+        return ((live_navigation_matches(self.candidate, page, controls)
+                 or self._live_same_cluster_click_matches(self.candidate, device_state, page, self._last_sources_by_id))
                 and not candidate_is_already_satisfied(self.candidate, page))
 
     def block_navigation(self, reason):
@@ -1004,9 +1048,26 @@ class AndroidRuntime:
         version = self.state.state_version if self.state else self.version
         snapshot = snapshot_from_device(self.run_id, version, device_state)
         self._record_observed_novelty(device_state, snapshot)
+        if self._frontier_session is not None and self._frontier_session.pending_rescan:
+            self._frontier_session = replace(
+                self._frontier_session, pending_rescan=False, pending_search_enter_widget=None,
+            )
+            self.state = None
+            self._route_frontier_result(self._guidance_budget, device_state, snapshot, None)
+            if self.state is None:
+                return None
         if self._active_follow_up is not None and not self._follow_up_is_live(device_state, snapshot):
-            self.finish('BLOCKED', 'The follow-up target or its destination changed before preparation')
-            return None
+            reason = 'The follow-up target or its destination changed before preparation'
+            session = self._frontier_session
+            if snapshot.state_id != self._active_follow_up.page_id or session is None or session.active_action is None:
+                self.finish('BLOCKED', reason)
+                return None
+            self._attempted_follow_ups |= {session.active_action.family_action}
+            self._frontier_session = replace(session, active_action=None, pending_search_enter_widget=None)
+            self.finish('BLOCKED', reason, keep_frontier=True)
+            self._rescan_frontier(self._guidance_budget, device_state, snapshot, None)
+            if self.state is None:
+                return None
         if (self._live_frontier_action is not None and self.reactive_form_progress is None
                 and not self._frontier_action_is_live(device_state, snapshot, self._live_frontier_action)):
             self.finish('BLOCKED', 'The grounded live target changed before preparation', mark_attempted=False)
@@ -1025,7 +1086,9 @@ class AndroidRuntime:
             return None
         if (self.reactive_form_progress is not None
                 and not reactive_form_ready(self.reactive_form_progress, self.state, snapshot)):
-            self.finish('UNKNOWN', 'The confirmed reactive form changed before the planned action')
+            if self._finish_failed_reactive_form(
+                    'UNKNOWN', 'The confirmed reactive form changed before the planned action', device_state, snapshot):
+                return self._prepare(device_state)
             return None
         if self.candidate is not None and self.goal_contract is None:
             problem = arrival_problem(self.candidate, snapshot, self.state.subgoals)
@@ -1044,12 +1107,31 @@ class AndroidRuntime:
             if transport_constraint not in self.state.input_constraints:
                 self.state = self.state._updated(
                     input_constraints=self.state.input_constraints + (transport_constraint,))
-        outcome = collaborate_once(self.state, snapshot, self.planner, self.data,
-                                   feedback=self.feedback)
+        prior_feedback = self.feedback
+        outcome = collaborate_once(self.state, snapshot, self.planner, self.data, feedback=prior_feedback)
         self.feedback = None
         self.state = outcome.state
+        step = self.state.current_subgoal or ''
+        if (outcome.result.kind != DecisionKind.ACTION and outcome.result.reason == '角色提案未通过校验'
+                and step.startswith('generate:') and self.state.budget.model_calls_left > 0):
+            widget_id, _, variable_name = step.partition(':')[2].partition('=')
+            self.write('Data', 'proposal_repair_retry', step=step, reason=outcome.result.reason)
+            repair_feedback = Feedback(
+                uuid4().hex, self.run_id, self.state.goal_id,
+                self.state.last_action.action_id if self.state.last_action else 'repair',
+                self.state.state_version, 'DATA_FAILURE',
+                f'Must return action.widget_id={widget_id} and variable.name={variable_name} satisfying constraints',
+                ('maestro-trace.jsonl',),
+                constraints=getattr(prior_feedback, 'constraints', ()),
+            )
+            self.state = self.state._updated(status=GoalStatus.ACTIVE)
+            # Graph feedback needs a dispatched action. This correction belongs to Data alone.
+            repair_data = self.data.with_proposal_feedback(repair_feedback)
+            outcome = collaborate_once(self.state, snapshot, self.planner, repair_data)
+            self.state = outcome.state
         if outcome.result.kind != DecisionKind.ACTION:
-            self.finish('UNKNOWN', outcome.result.reason)
+            if self._finish_failed_reactive_form('UNKNOWN', outcome.result.reason, device_state, snapshot):
+                return self._prepare(device_state)
             return None
         action = outcome.result.action
         try:
@@ -1060,7 +1142,9 @@ class AndroidRuntime:
             else:
                 rule = propose_rule(action, self.state, snapshot)
         except Exception as error:
-            self.finish('UNKNOWN', f'Action or Oracle rejected: {type(error).__name__}')
+            if self._finish_failed_reactive_form(
+                    'UNKNOWN', f'Action or Oracle rejected: {type(error).__name__}', device_state, snapshot):
+                return self._prepare(device_state)
             return None
         self.pending = (event, action, rule)
         self.before = snapshot
@@ -1166,18 +1250,41 @@ class AndroidRuntime:
                 continue
             if fresh is None:
                 continue
-            event_log.to_state = fresh
-            for saver_name in ('save2dir', 'save_views'):
-                saver = getattr(event_log, saver_name, None)
-                if callable(saver):
-                    try:
-                        saver()
-                    except Exception:
-                        pass
+            self._save_recaptured_to_state(event_log, fresh)
             self.write('InputManager', 'to_state_recaptured', action_id=action.action_id,
                        attempt=attempt, state_id=getattr(fresh, 'state_str', None))
             return fresh
         return None
+
+    @staticmethod
+    def _save_recaptured_to_state(event_log, state):
+        event_log.to_state = state
+        for saver_name in ('save2dir', 'save_views'):
+            saver = getattr(event_log, saver_name, None)
+            if callable(saver):
+                try:
+                    saver()
+                except Exception:
+                    pass  # The observation can still be checked against the EventLog evidence.
+
+    def _settle_follow_up_progress(self, event_log, device_state):
+        collect = getattr(getattr(event_log, 'device', None), 'get_current_state', None)
+        if not callable(collect):
+            return device_state
+        for _ in range(2):
+            if not any(view.get('visible') and 'progressbar' in (view.get('class') or '').casefold()
+                       for view in getattr(device_state, 'views', ())):
+                break
+            time.sleep(self._to_state_recapture_delay)
+            try:
+                fresh = collect()
+            except Exception:
+                continue
+            if not self._belongs(fresh):
+                break
+            device_state = fresh
+            self._save_recaptured_to_state(event_log, fresh)
+        return device_state
 
     def _is_recoverable_missing_to_state(self, action, device_state):
         """Distinguish missing observations from uncertain write outcomes."""
@@ -1217,6 +1324,10 @@ class AndroidRuntime:
         device_state = event_log.to_state
         if event_log.dispatched and device_state is None:
             device_state = self._recapture_missing_to_state(event_log, action)
+        if (event_log.dispatched and self._active_follow_up is not None
+                and action.kind in {ActionKind.TEXT, ActionKind.ENTER, ActionKind.CLICK}
+                and self._belongs(device_state) and self._to_state_recapture_delay > 0):
+            device_state = self._settle_follow_up_progress(event_log, device_state)
         self.version += 1
         page = (snapshot_from_device(self.run_id, self.version, device_state)
                 if event_log.dispatched and self._belongs(device_state) else None)
@@ -1232,6 +1343,10 @@ class AndroidRuntime:
                             else self.version if (external_observed and evidence) else None)
         record = observed_record(action.action_id, action.source_state_version, event_log,
                                  observed_version)
+        if (record.dispatched and self._frontier_session is None and self.candidate is not None
+                and action.kind == ActionKind.CLICK and action.widget_id == self.candidate.target_widget_id):
+            if (nav_key := navigation_action_key(self.candidate)) is not None:
+                self._navigation_dispatch_counts[nav_key] += 1
         observed_novelty = self._record_observed_novelty(device_state, page)
         if record.dispatched and self._guidance_budget is not None:
             self._window_dispatched_any = True
@@ -1281,7 +1396,21 @@ class AndroidRuntime:
                 self.finish('UNKNOWN', 'Foreground activity moved outside the tested app',
                             evidence_ref=evidence)
             elif recoverable_missing:
-                self.finish('UNKNOWN', _READONLY_MISSING_TO_STATE_REASON)
+                session = self._frontier_session
+                rescan = (self._active_follow_up is not None and session is not None
+                          and any(frame.queue for frame in session.frames))
+                budget = self.state.budget
+                self.finish('UNKNOWN', _READONLY_MISSING_TO_STATE_REASON, keep_frontier=rescan)
+                if rescan:
+                    self._frontier_session = replace(
+                        session, pending_rescan=True, active_action=None,
+                        last_backtrack_state_id=getattr(event_log.from_state, 'state_str', None)
+                        if session.pending_backtrack else None,
+                    )
+                    self.state = GoalState(
+                        self.run_id, f'{session.parent_goal_id}:rescan', self.version,
+                        subgoals=('back:android:back',), budget=budget,
+                    )
             else:
                 self.finish('UNKNOWN', record.execution_status if not page else 'EventLog is missing')
             return
@@ -1319,7 +1448,9 @@ class AndroidRuntime:
                                      self.state.state_version, 'DATA_FAILURE',
                                      'Observed input did not match the proposed value', (evidence,))
         else:
-            self.finish(assessment.status, 'Rule evaluation did not establish step completion')
+            self._finish_failed_reactive_form(
+                assessment.status, 'Rule evaluation did not establish step completion', device_state, page,
+                evidence=evidence)
 
     def _rated_observation(self, action, page, evidence, step_assessment):
         # Supplemental observations may have superseded the first callback page.
@@ -1505,6 +1636,16 @@ class AndroidRuntime:
         self.write('Planner', 'reactive_form_stage_planned', phase='reactive_form_input',
                    steps=self.state.subgoals, stage=self.state.current_subgoal, evidence_ref=evidence)
 
+    def _finish_failed_reactive_form(self, status, reason, state, page, *, evidence=None):
+        session = self._frontier_session
+        resume = (self._reactive_form_parent_goal_id is not None and session is not None
+                  and session.suspended_for_form and self._belongs(state))
+        self.finish(status, reason, evidence_ref=evidence, keep_frontier=resume)
+        if resume:
+            self._frontier_session = replace(session, suspended_for_form=False)
+            self._rescan_frontier(self._guidance_budget, state, page, evidence, return_to_hub=True)
+        return resume and self.state is not None
+
     def _advance_reactive_form(self, page, evidence, device_state):
         progress = self.reactive_form_progress
         if progress.submitted:
@@ -1515,9 +1656,12 @@ class AndroidRuntime:
                 self.state = apply_goal_assessment(self.state, verdict)
             if self._reactive_form_parent_goal_id is None:
                 self._complete_primary(verdict, page, evidence, device_state, True)
+            elif verdict.status != 'PASS':
+                self._finish_failed_reactive_form(verdict.status, verdict.reason, device_state, page,
+                                                  evidence=evidence)
             else:
                 completed = self.state
-                resume = verdict.status == 'PASS' and self._frontier_session is not None
+                resume = self._frontier_session is not None
                 self.finish(verdict.status, verdict.reason, evidence_ref=evidence, keep_frontier=resume)
                 if resume:
                     self._frontier_session = replace(self._frontier_session, suspended_for_form=False)
@@ -1528,7 +1672,7 @@ class AndroidRuntime:
                 progress, self.state, page, evidence,
             )
         except ValueError as error:
-            self.finish('UNKNOWN', str(error), evidence_ref=evidence)
+            self._finish_failed_reactive_form('UNKNOWN', str(error), device_state, page, evidence=evidence)
             return
         phase = 'reactive_form_submit' if self.reactive_form_progress.submitted else 'reactive_form_input'
         self.write('Planner', 'reactive_form_stage_planned', phase=phase,
@@ -1546,11 +1690,10 @@ class AndroidRuntime:
                        reason='follow_up_event_budget_exhausted', state_id=page.state_id, evidence_ref=evidence)
             return
         anchor = candidate.target_widget_id if candidate is not None else None
-        if candidate is not None and live_action is None:
-            self._frontier_hub_visits[candidate.target_cluster_id] += 1
         actual_cluster = self._observed_cluster_id(device_state)
-        if actual_cluster and (candidate is None or actual_cluster != candidate.target_cluster_id):
-            self._frontier_hub_visits[actual_cluster] += 1
+        visited_clusters = {actual_cluster, candidate.target_cluster_id if candidate is not None else None}
+        for cluster_id in filter(None, visited_clusters):
+            self._frontier_hub_visits[cluster_id] += 1
         self._frontier_root_cluster = actual_cluster
         frame, budget = self._frontier_frame(
             parent.goal_id, 0, device_state, page, parent.budget, prior,
@@ -1586,6 +1729,7 @@ class AndroidRuntime:
         actions = discover_frontier_actions(
             state, page, self.utg, self._attempted_follow_ups, prior_widget_ids=prior_widgets,
             prior_resource_ids=prior_resources, allow_search=not searched and budget.model_calls_left > 0,
+            allow_transit=depth == 0, exhausted_hubs=self._frontier_exhausted_hubs,
         )
         actions = tuple(action for action in actions if action.widget_id != anchor
                         and (not only_revealed or action.is_new))
@@ -1596,8 +1740,9 @@ class AndroidRuntime:
             )
         if historical:
             order = {action.widget_id: index for index, action in enumerate(historical)}
-            actions = tuple(sorted(actions, key=lambda action: order.get(action.widget_id, len(order))
-                                   if action.kind == ActionKind.CLICK else len(order)))
+            actions = tuple(sorted(actions, key=lambda action: (
+                action.external_risk, order.get(action.widget_id, len(order))
+                if action.kind == ActionKind.CLICK else len(order))))
         widget_ids, resource_ids = self._page_widget_ids(page)
         return FrontierFrame(
             depth, page.state_id, state.foreground_activity, getattr(state, 'structure_str', ''),
@@ -1644,7 +1789,6 @@ class AndroidRuntime:
             if frame.depth == 0:
                 self._stop_frontier('frontier_exhausted', exhausted=True)
             else:
-                self._frontier_session = replace(session, frames=session.frames[:-1])
                 self._plan_frontier_back(budget, page, evidence, frame.depth)
             return
         self._set_frontier_frame(replace(
@@ -1679,7 +1823,7 @@ class AndroidRuntime:
         session = self._frontier_session
         if not self._frontier_can_continue(budget):
             return
-        if depth <= 0 or page.state_id == session.frames[-1].hub_state_id:
+        if depth <= 0 or page.state_id == session.frames[depth - 1].hub_state_id:
             self._stop_frontier('frontier_backtrack_not_needed')
             return
         self._frontier_session = replace(session, pending_backtrack=True)
@@ -1705,8 +1849,9 @@ class AndroidRuntime:
         old_widgets, old_resources = self._page_widget_ids(prior)
         widgets, resources = self._page_widget_ids(page)
         changed = bool(page.state_id != prior.state_id or widgets - old_widgets or resources - old_resources)
+        enter_noop = session.pending_search_enter_widget is not None and status == 'UNKNOWN'
         self._frontier_session = replace(
-            session, stall_streak=0 if changed else session.stall_streak + 1, active_action=None,
+            session, stall_streak=0 if changed else session.stall_streak + (not enter_noop), active_action=None,
         )
         if not self._frontier_can_continue(budget):
             return
@@ -1731,7 +1876,7 @@ class AndroidRuntime:
             any(widget.input_occluded for widget in page.widgets)
             and not any(widget.input_occluded for widget in prior.widgets)
         )
-        self._route_frontier_result(budget, state, page, evidence, action=action, prior=prior,
+        self._route_frontier_result(budget, state, page, evidence, action=action, prior=prior, prior_state=prior_state,
                                     modal_opened=modal_opened)
 
     @staticmethod
@@ -1747,32 +1892,85 @@ class AndroidRuntime:
 
     def _complete_frontier_back(self, budget, state, page, evidence, changed):
         session = self._frontier_session
-        for index in range(len(session.frames) - 1, -1, -1):
-            frame = session.frames[index]
-            if page.state_id == frame.hub_state_id or (changed and self._on_frontier_hub(frame, state, page)):
-                self._frontier_session = replace(
-                    session, frames=session.frames[:index + 1], pending_backtrack=False,
-                    last_backtrack_state_id=None,
-                )
-                self._rescan_frontier(budget, state, page, evidence)
+        if not changed:
+            if session.last_backtrack_state_id is not None:
+                self._stop_frontier('frontier_backtrack_did_not_return')
                 return
-        if changed or session.last_backtrack_state_id is not None:
-            self._stop_frontier('frontier_backtrack_did_not_return')
+            self._frontier_session = replace(session, last_backtrack_state_id=page.state_id)
+            top = session.frames[-1]
+            depth = top.depth if page.state_id == top.hub_state_id else top.depth + 1
+            self._plan_frontier_back(budget, page, evidence, depth)
             return
-        self._frontier_session = replace(session, last_backtrack_state_id=page.state_id)
-        self._plan_frontier_back(budget, page, evidence, session.frames[-1].depth + 1)
+        indices = range(len(session.frames) - 1, -1, -1)
+        match = next((index for index in indices if page.state_id == session.frames[index].hub_state_id), None)
+        if match is None:
+            match = next((index for index in indices if self._on_frontier_hub(session.frames[index], state, page)),
+                         None)
+        if match is not None:
+            self._resume_frontier_frame(match, budget, state, page, evidence)
+            return
+        if self._belongs(state) and state.foreground_activity == session.frames[0].hub_activity:
+            self._resume_frontier_frame(max(0, len(session.frames) - 2), budget, state, page, evidence, reanchor=True)
+            return
+        self._stop_frontier('frontier_backtrack_did_not_return')
 
-    def _route_frontier_result(self, budget, state, page, evidence, *, action=None, prior=None,
+    def _resume_frontier_frame(self, index, budget, state, page, evidence, *, reanchor=False):
+        session = self._frontier_session
+        parent = session.frames[index]
+        if reanchor:
+            parent = replace(parent, hub_state_id=page.state_id, hub_structure=getattr(state, 'structure_str', ''))
+        popped = session.frames[index + 1] if index + 1 < len(session.frames) else None
+        launcher = popped.launcher_action if popped is not None else None
+        reopen = (
+            launcher is not None and launcher.widget_id not in parent.reopened_widget_ids
+            and popped.siblings_done < popped.max_siblings
+            and any(action.category in {'click', 'toggle'} and not action.external_risk
+                    and action.family_action not in self._attempted_follow_ups for action in popped.queue)
+        )
+        if reopen:
+            # The original click is already in the UTG. Transit validates the live binding
+            # without requiring it to be a new native click.
+            launcher = replace(launcher, category='transit')
+            reopen = is_frontier_action_live(
+                state, page, self.utg, self._attempted_follow_ups, launcher, allow_attempted_reopen=True,
+            )
+        if reopen:
+            self._attempted_follow_ups -= {launcher.family_action}
+            parent = replace(parent, queue=(launcher, *parent.queue),
+                             reopened_widget_ids=parent.reopened_widget_ids | {launcher.widget_id})
+        self._frontier_session = replace(
+            session, frames=[*session.frames[:index], parent], pending_backtrack=False,
+            last_backtrack_state_id=None,
+        )
+        self._rescan_frontier(budget, state, page, evidence, reopen=launcher if reopen else None)
+
+    def _route_frontier_result(self, budget, state, page, evidence, *, action=None, prior=None, prior_state=None,
                                modal_opened=False):
         if not self._frontier_can_continue(budget):
             return
         session = self._frontier_session
+        if session.pending_backtrack:
+            self._complete_frontier_back(budget, state, page, evidence,
+                                         changed=page.state_id != session.last_backtrack_state_id)
+            return
         frame = session.frames[-1]
         same_activity = state.foreground_activity == frame.hub_activity
         local_scroll = (action is not None and action.kind == ActionKind.SWIPE_UP
                         and any(widget.widget_id == action.widget_id and widget.supports(action.kind)
                                 for widget in page.widgets))
         structure = getattr(state, 'structure_str', '')
+        if is_peer_tab_switch(prior_state, prior, action, state, page, modal_opened=modal_opened):
+            self._set_frontier_frame(replace(
+                frame, hub_state_id=page.state_id, hub_structure=structure,
+                scrolls_done=0, search_done=False, long_press_done=False,
+            ))
+            self._rescan_frontier(budget, state, page, evidence)
+            return
+        ancestors = range(len(session.frames) - 2, -1, -1)
+        for index in ancestors:
+            if page.state_id == session.frames[index].hub_state_id:
+                self._resume_frontier_frame(index, budget, state, page, evidence)
+                return
         still_on_hub = (self._on_frontier_hub(frame, state, page)
                         or (same_activity and (local_scroll or (not structure and not frame.hub_structure))))
         if still_on_hub and not modal_opened:
@@ -1780,16 +1978,20 @@ class AndroidRuntime:
                 self._set_frontier_frame(replace(frame, hub_structure=structure))
             self._rescan_frontier(budget, state, page, evidence)
             return
-        for index in range(len(session.frames) - 2, -1, -1):
+        for index in ancestors:
             if self._on_frontier_hub(session.frames[index], state, page):
-                self._frontier_session = replace(session, frames=session.frames[:index + 1])
-                self._rescan_frontier(budget, state, page, evidence)
+                self._resume_frontier_frame(index, budget, state, page, evidence)
                 return
         depth = frame.depth + 1
         if depth < MAX_FRONTIER_DEPTH:
             child, budget = self._frontier_frame(session.parent_goal_id, depth, state, page, budget, prior,
                                                  only_revealed=page.state_id in session.seen_state_signatures)
             if child.queue:
+                if (action is not None and action.kind == ActionKind.CLICK and prior_state is not None
+                        and state.foreground_activity == prior_state.foreground_activity
+                        and sum(not option.external_risk and option.category in {'click', 'toggle'}
+                                for option in child.queue) >= 2):
+                    child = replace(child, launcher_action=action)
                 self._frontier_session = replace(
                     session, frames=[*session.frames, child],
                     seen_state_signatures=session.seen_state_signatures | {page.state_id},
@@ -1798,7 +2000,7 @@ class AndroidRuntime:
                 return
         self._plan_frontier_back(budget, page, evidence, depth)
 
-    def _rescan_frontier(self, budget, state, page, evidence):
+    def _rescan_frontier(self, budget, state, page, evidence, *, reopen=None, return_to_hub=False):
         frame = self._frontier_session.frames[-1]
         observed = discover_frontier_actions(
             state, page, self.utg, self._attempted_follow_ups,
@@ -1806,15 +2008,26 @@ class AndroidRuntime:
             allow_search=not frame.search_done and budget.model_calls_left > 0,
             allow_scroll=frame.scrolls_done < MAX_SCROLLS_PER_FRAME,
             allow_long_press=not frame.long_press_done,
+            allow_transit=frame.depth == 0, exhausted_hubs=self._frontier_exhausted_hubs,
         )
         keys = {(action.kind, action.widget_id) for action in frame.queue}
         live = {(action.kind, action.widget_id): action for action in observed}
+        if return_to_hub and keys and page.state_id != frame.hub_state_id and not keys.intersection(live):
+            self._plan_frontier_back(budget, page, evidence, frame.depth + 1)
+            return
         revealed = [action for key, action in live.items() if key not in keys and (
             action.is_new or action.category == 'scroll'
+            or action.category == 'transit'
             or (action.category == 'click' and action.widget_id not in frame.prior_widget_ids)
         )]
         queued = [live.get((action.kind, action.widget_id), action) for action in frame.queue]
-        queue = tuple(sorted([*revealed, *queued], key=lambda action: action.category == 'scroll'))
+        if reopen is not None:
+            live[(reopen.kind, reopen.widget_id)] = reopen
+            queued = [action for action in queued if (action.kind, action.widget_id) != (reopen.kind, reopen.widget_id)]
+        queue = tuple(sorted([*revealed, *queued], key=lambda action: (
+            action.external_risk, action.category == 'scroll')))
+        if reopen is not None:
+            queue = (reopen, *queue)
         widgets, resources = self._page_widget_ids(page)
         self._set_frontier_frame(replace(frame, queue=queue, prior_widget_ids=frame.prior_widget_ids | widgets,
                                          prior_resource_ids=frame.prior_resource_ids | resources))
@@ -1827,22 +2040,12 @@ class AndroidRuntime:
         return self._frontier_action_is_live(device_state, snapshot, self._frontier_session.active_action)
 
     def _frontier_action_is_live(self, device_state, snapshot, action):
-        if action.kind == ActionKind.BACK:
-            return True
-        if action.kind == ActionKind.ENTER:
-            return any(widget.widget_id == action.widget_id and widget.focused and widget.supports(action.kind)
-                       for widget in snapshot.widgets)
-        if action.kind == ActionKind.CLICK:
-            return (action.widget_id not in _form_submit_widget_ids(snapshot)
-                    and live_click_identity(device_state, snapshot, action) == action.family_action
-                    and not previously_attempted(self.utg, action.family_action))
-        observed = discover_frontier_actions(
-            device_state, snapshot, self.utg, self._attempted_follow_ups,
-            allow_search=action.kind == ActionKind.TEXT, allow_scroll=action.kind == ActionKind.SWIPE_UP,
-            allow_long_press=action.kind == ActionKind.LONG_PRESS,
+        session = self._frontier_session
+        frame_reopen = session is not None and action.widget_id in session.frames[-1].reopened_widget_ids
+        return is_frontier_action_live(
+            device_state, snapshot, self.utg, self._attempted_follow_ups, action,
+            allow_attempted_reopen=frame_reopen,
         )
-        return any((option.kind, option.widget_id, option.family_action)
-                   == (action.kind, action.widget_id, action.family_action) for option in observed)
 
     def _advance_creation(self, entity, page, evidence, device_state):
         progress = self.creation_progress

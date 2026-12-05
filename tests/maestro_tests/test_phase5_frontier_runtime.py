@@ -266,8 +266,11 @@ def test_frontier_stops_after_three_noop_siblings(case, monkeypatch):
     assert all(row['frontier_category'] == 'click' for row in case.records('follow_up_planned'))
 
 
-@pytest.mark.parametrize('counter,limit', [('total_actions', 14), ('backtracks', 6)])
-def test_frontier_hard_counter_stops_with_work_remaining(case, monkeypatch, counter, limit):
+@pytest.mark.parametrize('counter', ['total_actions', 'backtracks'])
+def test_frontier_hard_counter_stops_with_work_remaining(case, monkeypatch, counter):
+    from maestro.subtree_frontier import MAX_BACKTRACKS, MAX_SUBTREE_ACTIONS
+
+    limit = MAX_SUBTREE_ACTIONS if counter == 'total_actions' else MAX_BACKTRACKS
     hub = screen('hub', view('entry', 'Entry'), view('sibling', 'Sibling'))
     runtime = open_hub(case, monkeypatch, hub)
     runtime._frontier_session = replace(runtime._frontier_session, **{counter: limit - 1})

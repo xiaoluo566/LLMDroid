@@ -24,11 +24,16 @@ class ModelDataAgent:
 
     uses_model = True
 
-    def __init__(self, backend, timeout_seconds=30.0):
+    def __init__(self, backend, timeout_seconds=30.0, *, proposal_feedback=None):
         if not isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError('模型超时时间必须大于零')
         self.backend = backend
         self.timeout_seconds = timeout_seconds
+        self._proposal_feedback = proposal_feedback
+
+    def with_proposal_feedback(self, feedback):
+        """Attach a correction for an invalid proposal before an Android action exists."""
+        return ModelDataAgent(self.backend, self.timeout_seconds, proposal_feedback=feedback)
 
     def needs_model(self, state: GoalState) -> bool:
         return bool(state.current_subgoal and state.current_subgoal.startswith('generate:'))
@@ -38,6 +43,8 @@ class ModelDataAgent:
             raise DataProposalError('页面与当前任务不匹配')
         if not self.needs_model(state):
             return DataProposal(RuleBasedDataAgent().propose(state, snapshot))
+        if feedback is None:
+            feedback = self._proposal_feedback
         widget_id, variable_name = self._binding(state, snapshot)
         request_id = f'{state.run_id}-{state.goal_id}-data-{state.revision}'
         response = self.backend.complete(ModelRequest(
@@ -81,6 +88,7 @@ class ModelDataAgent:
 
     @staticmethod
     def _payload(state, snapshot, feedback):
+        widget_id, variable_name = ModelDataAgent._binding(state, snapshot)
         feedback_view = None
         if feedback is not None:
             feedback_view = {
@@ -92,10 +100,17 @@ class ModelDataAgent:
             'goal_id': state.goal_id,
             'instruction': ('仅为当前 generate 步骤生成文本。返回 JSON：'
                             '{action:{kind:TEXT,widget_id,value},variable:{name,value}}。'
-                            '控件和变量名必须来自当前步骤；两个 value 相同。'
+                            'action.widget_id 必须等于 target_widget_id，不得用 resource_id 替代；'
+                            'variable.name 必须等于 target_variable_name，不得另起变量名；两个 value 相同。'
+                            'constraints 中 ascii_only 为 "true" 时，value 只能包含可打印 ASCII '
+                            '字符 (0x20..0x7E)，可用英文单词、标识符和数字，不能用中文或其他非 ASCII 字符。'
+                            'target_variable_name 为 search_query 时，优先用一到两个英文 ASCII 单词，'
+                            '除非页面约束另有要求。'
                             '遵守页面约束与反馈，不重复 rejected_value，不调用设备。'),
             'goal_description': state.goal_description,
             'current_subgoal': state.current_subgoal,
+            'target_widget_id': widget_id,
+            'target_variable_name': variable_name,
             'state_id': snapshot.state_id,
             'state_version': snapshot.state_version,
             'widgets': [{'id': w.widget_id, 'type': w.widget_type, 'text': w.text,

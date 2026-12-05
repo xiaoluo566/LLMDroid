@@ -102,8 +102,12 @@ def navigation_action_key(candidate):
     destination = re.sub(
         r'\s+via\s+(?:the\s+)?(?:bottom\s+(?:(?:navigation|nav)\s+)?(?:bar|tab)|nav\s+bar)\s*$',
         '', destination, flags=re.I)
-    destination = re.sub(r'\s+(?:(?:bottom\s+(?:(?:navigation|nav)\s+)?)?tab|page)\s*$',
-                         '', destination, flags=re.I)
+    quotes = " \t\r\n'\"“”‘’"
+    article = re.compile(r'^(?:the|a|an)\s+', re.I)
+    view_noun = re.compile(
+        r'\s+(?:bottom\s+(?:(?:navigation|nav)\s+)?)?(?:tab|page|screen|view|section)\s*$', re.I)
+    destination = article.sub('', destination.strip(quotes))
+    destination = article.sub('', view_noun.sub('', destination).strip(quotes))
     resource = candidate.navigation_identity[1] if len(candidate.navigation_identity) > 1 else ''
     resource = resource if isinstance(resource, str) else ''
     stem = resource.partition(':id/')[2].casefold()
@@ -259,6 +263,8 @@ class ModelGoalSelector:
             'route_failed_cluster 为真表示该目标簇在之前重启导航中路径已耗尽；存在可执行的非降权业务入口（特别是 current_page 为真的 untried 入口）时，避免选择 dismiss_action 与 route_failed_cluster。'
             'unvisited_module 为真表示目标 Activity 尚未探索；没有紧迫的 container_creation 或 open_form_submit 时，优先解锁新模块。'
             'saturated_hub 为真表示目的页已经过充分探索，优先选择新的目的页。'
+            'external_risk 为真表示可能跳转外部浏览器、系统文件选择器或分享/协议页的入口；'
+            '仍有应用内模块、创建、表单或设置候选时避免选择它。'
             'route_actions ≥ 6 的历史长路径明显更容易重放失败；有可行候选时，优先当前页或 route_actions ≤ 4 的短路径。'
             'dismiss_action 为真表示取消或关闭类动作，通常不带来新覆盖，仅作兜底。'
             'follow_up_actions 来自历史目的页，表示可再探索的点击或输入机会。实际执行依赖实时页面。'

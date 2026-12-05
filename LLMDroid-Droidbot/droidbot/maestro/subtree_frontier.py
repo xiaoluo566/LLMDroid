@@ -4,12 +4,13 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from math import isfinite
 
-from .android_bridge import _ancestor_ids, _native_events_by_view, _text, _widget_bindings
+from .android_bridge import _ancestor_ids, _native_events_by_view, _package_name, _text, _widget_bindings
 from .decision_backend import ModelRequest, ModelResponse
 from .goal_selection import is_navigation_function
 from .guidance_evidence import (
-    FollowUpAction, _destination_actions, _family_action, _follow_up, _furniture,
+    FollowUpAction, _control_name, _destination_actions, _family_action, _follow_up, _furniture,
     _labeled_family_action, _resource_name, _text_origin, _unique_family_action,
+    dismiss_action, is_external_risk_control, is_structural_hub_control,
 )
 from .guidance_follow_up import is_commit_control, live_click_identity, previously_attempted
 from .reactive_form import _is_search_input, _is_submit_control
@@ -17,14 +18,19 @@ from .schemas import ActionKind
 
 
 MAX_FRONTIER_DEPTH = 3
-MAX_SIBLINGS_BY_DEPTH = (6, 2, 1)
-MAX_SUBTREE_ACTIONS = 14
-MAX_BACKTRACKS = 6
+MAX_SIBLINGS_BY_DEPTH = (8, 3, 2)
+MAX_SUBTREE_ACTIONS = 18
+MAX_BACKTRACKS = 8
 MAX_SCROLLS_PER_FRAME = 2
 STALL_BREAKER_LIMIT = 3
+MAX_EXEMPLARS_PER_LIST_FAMILY = 2
 
-_CATEGORY_RANK = {'click': 0, 'toggle': 0, 'search': 1, 'long_press': 2, 'scroll': 3, 'back': 4}
+_CATEGORY_RANK = {'click': 0, 'toggle': 0, 'transit': 1, 'search': 2, 'long_press': 3, 'scroll': 4, 'back': 5}
 _MAX_PLANNER_ACTIONS = 16
+_TAB_GROUP_TOKENS = {
+    'nav tab', 'bottom nav', 'bottom navigation', 'bottom navigation view', 'bottom bar',
+    'navigation bar', 'tab bar', 'tab layout', 'tab strip', 'tabs', 'segmented control', 'segments layout',
+}
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,8 @@ class FrontierAction:
     is_new: bool
     is_checkable: bool
     category: str
+    structural_priority: bool = False
+    external_risk: bool = False
 
 
 @dataclass(frozen=True)
@@ -53,6 +61,8 @@ class FrontierFrame:
     search_done: bool = False
     prior_widget_ids: frozenset[str] = frozenset()
     prior_resource_ids: frozenset[str] = frozenset()
+    launcher_action: FrontierAction | None = None
+    reopened_widget_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -68,10 +78,13 @@ class SubtreeFrontierSession:
     pending_search_enter_widget: str | None = None
     suspended_for_form: bool = False
     seen_state_signatures: set[str] = field(default_factory=set)
+    pending_rescan: bool = False
 
 
 def _heuristic_key(action):
-    return (_CATEGORY_RANK[action.category], not action.is_new, not bool(action.resource_id),
+    return (action.external_risk, _CATEGORY_RANK[action.category],
+            not action.structural_priority if action.category in {'click', 'toggle'} else False,
+            not action.is_new, not bool(action.resource_id),
             action.resource_id, action.label.casefold(), action.widget_id)
 
 
@@ -85,23 +98,122 @@ def _frontier_action(action, widget, identity, category, prior_widget_ids, prior
         action.widget_id not in prior_widget_ids
         and (not action.resource_id or action.resource_id not in prior_resource_ids),
         widget.checkable, category,
+        structural_priority=category in {'click', 'toggle', 'transit'}
+        and is_structural_hub_control(action.resource_id, action.label, widget.text),
+        # A search TEXT action enters a query. It does not activate the named control.
+        external_risk=category != 'search' and is_external_risk_control(action.resource_id, action.label, widget.text),
     )
 
 
-def _click_options(state, page, utg, attempted, views_by_id):
+def _live_click_options(state, page, attempted, views_by_id, excluded_widgets):
     _, actions = _destination_actions(state, attempted)
     current_actions = {action.widget_id: action for action in actions.values()
                        if action.kind == ActionKind.CLICK}
     if not current_actions:
-        return ()
+        return
     native_views = _unique_family_action(state, page, views_by_id)
-    eligible = []
     for action in current_actions.values():
+        if action.widget_id in excluded_widgets:
+            continue
         identity = live_click_identity(state, page, action, current_actions=current_actions,
                                        native_views=native_views)
-        if identity is not None and identity not in attempted and not previously_attempted(utg, identity):
-            eligible.append((action, page.find_widget(action.widget_id), identity))
-    return eligible
+        if identity is not None and identity not in attempted:
+            yield action, page.find_widget(action.widget_id), identity, native_views[action.widget_id]
+
+
+def _click_options(state, page, utg, attempted, views_by_id, form_submits):
+    resource_counts = Counter(view.get('resource_id') for view in state.views
+                              if view.get('visible') and view.get('resource_id'))
+    eligible = [
+        row for row in _live_click_options(state, page, attempted, views_by_id, form_submits)
+        if not previously_attempted(utg, row[2])
+    ]
+    no_resource_families = {
+        action.widget_id: ('nores', view.get('parent'), view.get('class'))
+        for action, _, _, view in eligible if not action.resource_id
+        and any(views_by_id[parent].get('scrollable') for parent in _ancestor_ids(view, views_by_id))
+    }
+    no_resource_counts = Counter(no_resource_families.values())
+    exemplars = Counter()
+    for action, widget, identity, view in sorted(
+            eligible, key=lambda row: (row[0].resource_id, row[0].label.casefold(), row[0].widget_id)):
+        family = None
+        if resource_counts[action.resource_id] >= 3:
+            family = (action.resource_id, view.get('class'))
+        elif (key := no_resource_families.get(action.widget_id)) and no_resource_counts[key] >= 4:
+            family = key
+        if family is not None:
+            if exemplars[family] >= MAX_EXEMPLARS_PER_LIST_FAMILY:
+                continue
+            exemplars[family] += 1
+        yield action, widget, identity
+
+
+def _edge_has_click(edge_data, event_key, view):
+    events = edge_data.get('events') or ()
+    if event_key is not None and event_key in events:
+        return True
+    records = events.values() if isinstance(events, dict) else events
+    return any(
+        getattr(item.get('event') if isinstance(item, dict) else item, 'view', None) is view
+        for item in records
+    )
+
+
+def _searched_origins(utg):
+    return {_text_origin(before, event) for before, event, _ in getattr(utg, 'transitions', ())
+            if before is not None}
+
+
+def _transit_destination_has_work(state, attempted, searched, exhausted_hubs):
+    get_cluster = getattr(state, 'get_cluster', None)
+    cluster = get_cluster() if callable(get_cluster) else None
+    get_id = getattr(cluster, 'get_id', None)
+    if callable(get_id) and str(get_id()) in exhausted_hubs:
+        return False
+    if (_destination_actions(state, attempted)[0] or 0) > 0:
+        return True
+    events = _native_events_by_view(state) or {}
+    try:
+        return any(
+            option[1] not in attempted and option[1] not in searched
+            for widget, view in _widget_bindings(state, live=True)
+            if not widget.input_occluded and (option := _search_option(state, widget, view, events))
+        )
+    except OSError:
+        return False
+
+
+def _transit_options(state, page, utg, attempted, views_by_id, excluded_widgets, exhausted_hubs,
+                     prior_widget_ids, prior_resource_ids):
+    graph = getattr(utg, 'G', None)
+    if graph is None or state.state_str not in graph:
+        return ()
+    package = _package_name(state)
+    searched = _searched_origins(utg)
+    destinations = [
+        (destination, edge) for dst, edge in graph[state.state_str].items() if dst != state.state_str
+        and (destination := graph.nodes[dst].get('state')) is not None
+        and _package_name(destination) == package
+    ]
+    events = _native_events_by_view(state) or {}
+    candidates = []
+    for action, widget, identity, view in _live_click_options(
+            state, page, attempted, views_by_id, excluded_widgets):
+        if is_navigation_function(action.label) or is_external_risk_control(
+                action.resource_id, action.label, widget.text):
+            continue
+        event = events.get(id(view), {}).get(ActionKind.CLICK)
+        get_key = getattr(event, 'get_event_str', None)
+        event_key = get_key(state) if callable(get_key) else None
+        if any(_edge_has_click(edge, event_key, view)
+               and _transit_destination_has_work(dst, attempted, searched, exhausted_hubs)
+               for dst, edge in destinations):
+            candidates.append(_frontier_action(
+                action, widget, identity, 'transit', prior_widget_ids, prior_resource_ids))
+    candidates.sort(key=lambda action: (not action.is_new, action.resource_id, action.label.casefold(),
+                                        action.widget_id))
+    return candidates[:2]
 
 
 def _long_press_option(state, widget, view, views_by_id, singleton_resource):
@@ -161,8 +273,7 @@ def _rich_options(state, page, utg, attempted, views_by_id, *,
     except OSError:
         return
     events = (_native_events_by_view(state) or {}) if allow_search else {}
-    searched = {_text_origin(before, event) for before, event, _ in getattr(utg, 'transitions', ())
-                if before is not None} if allow_search else set()
+    searched = _searched_origins(utg) if allow_search else set()
     current = {widget.widget_id: widget for widget in page.widgets}
     counts = Counter(view.get('resource_id') for view in state.views if view.get('visible'))
     for rebound, view in bindings:
@@ -196,7 +307,9 @@ def _form_submit_widget_ids(page):
 
 def discover_frontier_actions(state, page, utg, attempted_identities, *,
                               prior_widget_ids=frozenset(), prior_resource_ids=frozenset(),
-                              allow_search=True, allow_scroll=True, allow_long_press=True):
+                              allow_search=True, allow_scroll=True, allow_long_press=True,
+                              allow_transit: bool = False,
+                              exhausted_hubs: frozenset[str] | set[str] = frozenset()):
     """Return ranked live clicks and at most one of each rich action category."""
     if state is None or page is None or page.state_id != state.state_str:
         return ()
@@ -205,9 +318,16 @@ def discover_frontier_actions(state, page, utg, attempted_identities, *,
     actions = [
         _frontier_action(action, widget, identity, 'toggle' if widget.checkable else 'click',
                          prior_widget_ids, prior_resource_ids)
-        for action, widget, identity in _click_options(state, page, utg, attempted_identities, views_by_id)
-        if action.widget_id not in form_submits
+        for action, widget, identity in _click_options(
+            state, page, utg, attempted_identities, views_by_id, form_submits)
     ]
+    if allow_transit and sum(not action.external_risk and not is_navigation_function(action.label)
+                             for action in actions) < 2:
+        normal_widgets = {action.widget_id for action in actions}
+        actions.extend(_transit_options(
+            state, page, utg, attempted_identities, views_by_id, form_submits | normal_widgets, exhausted_hubs,
+            prior_widget_ids, prior_resource_ids,
+        ))
     rich = {}
     for action, widget, identity, category, area in _rich_options(
             state, page, utg, attempted_identities, views_by_id, allow_search=allow_search,
@@ -221,8 +341,121 @@ def discover_frontier_actions(state, page, utg, attempted_identities, *,
     return rank_frontier_actions_heuristic([*actions, *(action for _, action in rich.values())])
 
 
+def is_frontier_action_live(state, page, utg, attempted_identities, action, *, allow_attempted_reopen=False):
+    if state is None or page is None or page.state_id != state.state_str:
+        return False
+    kind = action.kind
+    if kind == ActionKind.BACK:
+        return True
+    if kind == ActionKind.ENTER:
+        return any(widget.widget_id == action.widget_id and widget.focused and widget.supports(kind)
+                   for widget in page.widgets)
+    if kind in {ActionKind.CLICK, ActionKind.LONG_PRESS} and action.widget_id in _form_submit_widget_ids(page):
+        return False
+    if kind == ActionKind.CLICK:
+        if action.category not in {'click', 'toggle', 'transit'}:
+            return False
+        identity = live_click_identity(state, page, action)
+        if identity is None or identity != action.family_action:
+            return False
+        if not allow_attempted_reopen and identity in attempted_identities:
+            return False
+        return action.category == 'transit' or not previously_attempted(utg, identity)
+
+    try:
+        widget = page.find_widget(action.widget_id)
+        binding = next(((rebound, view) for rebound, view in _widget_bindings(state, live=True)
+                        if rebound.widget_id == action.widget_id), None)
+    except (KeyError, OSError):
+        return False
+    if widget.input_occluded or not widget.supports(kind) or binding is None:
+        return False
+    rebound, view = binding
+    if rebound.input_occluded or not rebound.supports(kind):
+        return False
+    views_by_id = {view['temp_id']: view for view in state.views if type(view.get('temp_id')) is int}
+    if kind == ActionKind.LONG_PRESS:
+        singleton = bool(widget.resource_id and sum(
+            row.get('resource_id') == widget.resource_id
+            for row in state.views if row.get('visible')) == 1)
+        option = _long_press_option(state, widget, view, views_by_id, singleton)
+        return (option is not None and option[1] == action.family_action
+                and option[1] not in attempted_identities and not previously_attempted(utg, option[1]))
+    if kind == ActionKind.TEXT:
+        option = _search_option(state, widget, view, _native_events_by_view(state) or {})
+        return (option is not None and option[1] == action.family_action
+                and option[1] not in attempted_identities and option[1] not in _searched_origins(utg))
+    return (kind == ActionKind.SWIPE_UP and _is_vertical_scroll(rebound, view, views_by_id)
+            and _scroll_option(state, rebound, view)[1] == action.family_action)
+
+
+def _same_tab_control(before, after):
+    return (before.widget_id == after.widget_id
+            or bool(before.resource_id and before.text
+                    and (before.resource_id, before.text) == (after.resource_id, after.text)))
+
+
+def _tab_group_name(name):
+    return any(token in name for token in _TAB_GROUP_TOKENS)
+
+
+def _tab_groups(view, views_by_id):
+    return {ancestor for ancestor in _ancestor_ids(view, views_by_id)
+            if _tab_group_name(_resource_name(views_by_id[ancestor]))
+            or _tab_group_name(_control_name(_text(views_by_id[ancestor], 'class').rpartition('.')[2]))}
+
+
+def _share_tab_group(state, selected_ids, peer_ids):
+    if not peer_ids:
+        return False
+    views_by_id = {view['temp_id']: view for view in state.views if type(view.get('temp_id')) is int}
+    try:
+        groups = {widget.widget_id: _tab_groups(view, views_by_id)
+                  for widget, view in _widget_bindings(state, live=True)
+                  if widget.widget_id in selected_ids or widget.widget_id in peer_ids}
+    except OSError:
+        return False
+    selected_groups = set().union(*(groups[widget_id] for widget_id in selected_ids if widget_id in groups))
+    return any(groups.get(widget_id, set()) & selected_groups for widget_id in peer_ids)
+
+
+def is_peer_tab_switch(prior_state, prior_page, action, state, page, *, modal_opened=False) -> bool:
+    if (action is None or action.kind != ActionKind.CLICK or modal_opened
+            or prior_state is None or state is None or prior_page is None or page is None
+            or state.foreground_activity != prior_state.foreground_activity):
+        return False
+    if _tab_group_name(_control_name((action.resource_id or '').rpartition('/')[2])):
+        return True
+    views_by_id = {view['temp_id']: view for view in prior_state.views if type(view.get('temp_id')) is int}
+    try:
+        clicked = next((view for widget, view in _widget_bindings(prior_state, live=True)
+                        if widget.widget_id == action.widget_id), None)
+    except OSError:
+        clicked = None
+    if clicked is not None and _tab_groups(clicked, views_by_id):
+        return True
+    try:
+        prior_widget = prior_page.find_widget(action.widget_id)
+    except KeyError:
+        return False
+    if prior_widget.selected or prior_widget.checkable:
+        return False
+    controls = tuple(widget for widget in page.widgets if not widget.checkable and not widget.input_occluded)
+    selected_ids = {widget.widget_id for widget in controls
+                    if widget.selected and _same_tab_control(prior_widget, widget)}
+    if not selected_ids:
+        return False
+    prior_selected = tuple(widget for widget in prior_page.widgets if widget.selected and not widget.checkable)
+    peers = tuple(peer for peer in controls if not peer.selected and peer.widget_type in {'button', 'clickable'}
+                  and not _same_tab_control(prior_widget, peer) and not dismiss_action(peer.text, peer.resource_id))
+    return (any(_same_tab_control(old, peer) for peer in peers for old in prior_selected)
+            or _share_tab_group(state, selected_ids, {peer.widget_id for peer in peers}))
+
+
 def _planner_action_summary(action, seen_resources):
-    if action.resource_id and action.resource_id not in seen_resources:
+    if action.external_risk:
+        hint = 'external risk'
+    elif action.resource_id and action.resource_id not in seen_resources:
         hint = 'new resource'
     else:
         hint = 'new widget' if action.is_new else 'known control'

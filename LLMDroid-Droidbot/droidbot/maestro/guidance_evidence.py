@@ -268,6 +268,34 @@ def _control_name(value):
         r'(?<=[a-z0-9])(?=[A-Z])', ' ', value or '')).casefold().split())
 
 
+_EXTERNAL_RISK_CONTROL = re.compile(
+    r'\b(?:backup|create backup|restore backup|import file|share|share app|rate|rate app|'
+    r'donate|privacy policy|terms of service|terms and conditions|forgot password|password reset|'
+    r'login facebook|login google|sign in with google|sign in with facebook|stand with)\b'
+    r'|(?:创建备份|恢复备份|导入备份|分享应用|^分享$|给应用评分|应用评分|捐款|捐赠|'
+    r'隐私政策|服务条款|用户协议|忘记密码|重置密码|使用\s*facebook)'
+)
+_STRUCTURAL_HUB_CONTROL = re.compile(
+    r'\b(?:category|categories|cat|folder|folders|project|projects|notebook|settings|setting|'
+    r'preferences|pref|module|modules|tool|tools|configure|customize)\b'
+    r'|^(?:类别|分类|创建类别|创建分类|新建类别|新建分类|设置|通用|应用设置|應用設定|模块|工具|自定义)$'
+)
+
+
+def is_external_risk_control(resource_id: str | None, *labels: str) -> bool:
+    names = ((resource_id or '').rpartition('/')[2], *labels)
+    return any(_EXTERNAL_RISK_CONTROL.search(_control_name(name)) for name in names)
+
+
+def is_structural_hub_control(resource_id: str | None, *labels: str) -> bool:
+    if is_external_risk_control(resource_id, *labels):
+        return False
+    if any(dismiss_action(label, resource_id) for label in ('', *labels) if label is not None):
+        return False
+    names = ((resource_id or '').rpartition('/')[2], *labels)
+    return any(_STRUCTURAL_HUB_CONTROL.search(_control_name(name)) for name in names)
+
+
 def _is_overflow_description(description):
     return (_control_name(description) in {'more options', 'overflow', 'options', 'menu'}
             or description.strip() in {'更多选项', '选项', '菜单'})
@@ -579,13 +607,12 @@ def post_restart_unreachable_states(utg, restart_landing_states, package_name, c
             if node in seeds or node == current_state_str:
                 continue
             try:
-                shortest = nx.shortest_path(graph, first_str, node)
+                replay_paths = tuple(itertools.islice(nx.shortest_simple_paths(graph, first_str, node), 3))
+            except nx.NetworkXNotImplemented:
+                replay_paths = tuple(itertools.islice(nx.all_simple_paths(graph, first_str, node, cutoff=10), 3))
             except (nx.NetworkXNoPath, nx.NodeNotFound):
                 continue
-            if any(step in seeds for step in shortest):
-                continue
-            simple_paths = itertools.islice(nx.all_simple_paths(graph, first_str, node, cutoff=10), 101)
-            if not any(any(step in seeds for step in path) for path in simple_paths):
+            if replay_paths and not any(any(step in seeds for step in path) for path in replay_paths):
                 reachable.remove(node)
     return frozenset(node for node in app_nodes if node not in reachable)
 
@@ -679,6 +706,7 @@ def _shortlist_tier(candidate, summary, *, unreached_first=False, prefer_current
         same_cluster_missing and not keep_clickable_in_cluster,
         summary.get('scroll_only', False),
         same_cluster_missing,
+        bool(summary.get('external_risk', False)),
         bool(summary.get('saturated_hub', False)),
         not bool(summary.get('unvisited_module', False)),
     )
