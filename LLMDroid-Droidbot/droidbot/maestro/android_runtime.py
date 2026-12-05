@@ -38,7 +38,7 @@ from .filter_workflow import (ModelFilterPlanner, append_filter_stage,
 from .visual_evidence import inspect_tutorial_overlay
 from .model_data import ModelDataAgent
 from .planner import FixedGoalPlanner
-from .reactive_form import (_is_submit_control, advance_reactive_form, assess_reactive_form,
+from .reactive_form import (_is_search_input, _is_submit_control, advance_reactive_form, assess_reactive_form,
                             begin_reactive_form, detect_reactive_form, reactive_form_ready)
 from .schemas import (ActionKind, ActionProposal, Budget, DecisionKind, ExecutionRecord,
                       GoalSpec, GoalState, GoalStatus, PageSnapshot, WidgetSnapshot)
@@ -46,7 +46,8 @@ from .session import create_goal_state
 from .subtree_frontier import (MAX_BACKTRACKS, MAX_FRONTIER_DEPTH, MAX_SCROLLS_PER_FRAME,
                                MAX_SIBLINGS_BY_DEPTH, MAX_SUBTREE_ACTIONS, STALL_BREAKER_LIMIT,
                                FrontierAction, FrontierFrame, FrontierPlanner, SubtreeFrontierSession,
-                               discover_frontier_actions, is_frontier_action_live, is_peer_tab_switch)
+                               _form_submit_widget_ids, discover_frontier_actions,
+                               is_frontier_action_live, is_menu_launcher_control, is_peer_tab_switch)
 from .trace import JsonlTrace
 
 
@@ -61,6 +62,14 @@ _READ_ONLY_ACTIONS = frozenset({
 
 _HISTORICAL_NAVIGATION_NOOP = 'historical_anchor_already_selected'
 _READONLY_MISSING_TO_STATE_REASON = 'Post-action UI observation unavailable after read-only action'
+
+
+def _has_active_overlay(page):
+    return page is not None and (
+        any(widget.supports(ActionKind.TEXT) and not widget.input_occluded and _is_search_input(widget)
+            for widget in page.widgets)
+        or bool(_form_submit_widget_ids(page))
+    )
 
 
 def observed_record(action_id, before, event_log, after):
@@ -472,6 +481,7 @@ class AndroidRuntime:
             state, page, self.utg, self._attempted_follow_ups, allow_search=budget.model_calls_left > 0,
             allow_transit=allow_transit, exhausted_hubs=self._frontier_exhausted_hubs,
         )
+        actions = tuple(action for action in actions if not action.external_risk)
         if not actions:
             return None
         top = actions[0]
@@ -528,15 +538,16 @@ class AndroidRuntime:
             current_state_str=getattr(current, 'state_str', None) if self._belongs(current) else None,
         )
         summaries, ranked, rejected = {}, [], []
+        active_overlay = _has_active_overlay(page)
         try:
-            controls = live_navigation_controls(current, page)
+            controls = live_navigation_controls(current, page) if not active_overlay else frozenset()
         except (OSError, ValueError):
             controls = frozenset()
         for candidate in candidates:
             rank = source_ranks[candidate.candidate_id]
             state_id = int(candidate.state_id)
             present = page is not None and (
-                state_id == current_id or live_navigation_matches(candidate, page, controls)
+                state_id == current_id or (not active_overlay and live_navigation_matches(candidate, page, controls))
                 or self._live_same_cluster_click_matches(candidate, current, page, sources_by_id, clusters=all_clusters)
             )
             step = bound_single_step(candidate) if present else None
@@ -820,10 +831,12 @@ class AndroidRuntime:
         try:
             version = self.state.state_version if self.state else self.version
             page = snapshot_from_device(self.run_id, version, device_state)
-            controls = live_navigation_controls(device_state, page)
+            allow_navigation = not _has_active_overlay(page) or self.candidate.state_id == str(device_state.get_id())
+            navigation_matches = allow_navigation and live_navigation_matches(
+                self.candidate, page, live_navigation_controls(device_state, page))
         except (OSError, ValueError):
             return False
-        return ((live_navigation_matches(self.candidate, page, controls)
+        return ((navigation_matches
                  or self._live_same_cluster_click_matches(self.candidate, device_state, page, self._last_sources_by_id))
                 and not candidate_is_already_satisfied(self.candidate, page))
 
@@ -1447,6 +1460,9 @@ class AndroidRuntime:
             self.feedback = Feedback(uuid4().hex, self.run_id, self.state.goal_id, action.action_id,
                                      self.state.state_version, 'DATA_FAILURE',
                                      'Observed input did not match the proposed value', (evidence,))
+        elif assessment.status == 'UNKNOWN' and self._live_frontier_action is not None:
+            self._complete_primary('UNKNOWN', 'Rule evaluation did not establish step completion',
+                                   page, evidence, device_state, True)
         else:
             self._finish_failed_reactive_form(
                 assessment.status, 'Rule evaluation did not establish step completion', device_state, page,
@@ -1512,7 +1528,8 @@ class AndroidRuntime:
                 self._start_reactive_form(reactive, page, evidence)
                 return
         verdict = self._assess_planned_form_submit(page, evidence)
-        if self._live_frontier_action is not None:
+        if (self._live_frontier_action is not None and self.goal_contract.kind == 'unsupported'
+                and self.goal_contract.reason == NO_GOAL_RULE):
             verdict = GoalAssessment(
                 self.run_id, self.state.goal_id, self.state.state_version, self.state.last_action.action_id,
                 'PASS', 'The grounded live action completed with verified evidence', (evidence,),
@@ -1565,7 +1582,7 @@ class AndroidRuntime:
         )
         frontier_eligible = navigation or single_revealed_click or self._planned_form_passed
         frontier_eligible |= self._live_frontier_action is not None
-        self._complete_primary(verdict, page, evidence, device_state, frontier_eligible,
+        self._complete_primary(verdict.status, verdict.reason, page, evidence, device_state, frontier_eligible,
                                only_revealed=single_revealed_click and not navigation)
 
     def _assess_planned_form_submit(self, page, evidence):
@@ -1655,7 +1672,7 @@ class AndroidRuntime:
             if verdict.status == 'PASS':
                 self.state = apply_goal_assessment(self.state, verdict)
             if self._reactive_form_parent_goal_id is None:
-                self._complete_primary(verdict, page, evidence, device_state, True)
+                self._complete_primary(verdict.status, verdict.reason, page, evidence, device_state, True)
             elif verdict.status != 'PASS':
                 self._finish_failed_reactive_form(verdict.status, verdict.reason, device_state, page,
                                                   evidence=evidence)
@@ -1678,12 +1695,15 @@ class AndroidRuntime:
         self.write('Planner', 'reactive_form_stage_planned', phase=phase,
                    steps=self.state.subgoals, stage=step, evidence_ref=evidence)
 
-    def _complete_primary(self, verdict, page, evidence, device_state, explore, *, only_revealed=False):
+    def _complete_primary(self, status, reason, page, evidence, device_state, explore, *, only_revealed=False):
         parent, prior, candidate = self.state, self.before, self.candidate
         historical, live_action = self._follow_up_options, self._live_frontier_action
-        self.finish(verdict.status, verdict.reason, evidence_ref=evidence)
-        if (verdict.status != 'PASS' or not explore or self._guidance_budget is None
-                or not self._belongs(device_state) or page.state_id != device_state.state_str):
+        self.finish(status, reason, evidence_ref=evidence)
+        budget = self._guidance_budget
+        recover_live = (status == 'UNKNOWN' and live_action is not None
+                        and budget is not None and budget.events_left >= 2)
+        if (not (recover_live or (status == 'PASS' and explore)) or budget is None
+                or page is None or not self._belongs(device_state) or page.state_id != device_state.state_str):
             return
         if parent.budget.events_left <= 0:
             self.write('Planner', 'follow_up_skipped', parent_goal_id=parent.goal_id,
@@ -1697,13 +1717,13 @@ class AndroidRuntime:
         self._frontier_root_cluster = actual_cluster
         frame, budget = self._frontier_frame(
             parent.goal_id, 0, device_state, page, parent.budget, prior,
-            only_revealed=only_revealed, anchor=anchor, historical=historical,
+            only_revealed=only_revealed and not recover_live, anchor=anchor, historical=historical,
             searched=bool(live_action and live_action.kind == ActionKind.TEXT),
         )
         self._frontier_session = SubtreeFrontierSession(
             parent.goal_id, frames=[frame], seen_state_signatures={page.state_id},
         )
-        if live_action is not None and live_action.kind == ActionKind.TEXT:
+        if status == 'PASS' and live_action is not None and live_action.kind == ActionKind.TEXT:
             if self._plan_search_enter(live_action, budget, page, evidence):
                 return
         if not frame.queue:
@@ -1778,9 +1798,13 @@ class AndroidRuntime:
             return
         session = self._frontier_session
         frame = session.frames[-1]
+        if (MAX_SUBTREE_ACTIONS >= 4 and frame.depth >= 1
+                and min(budget.events_left, MAX_SUBTREE_ACTIONS - session.total_actions) == 1):
+            return self._plan_frontier_back(budget, page, evidence, frame.depth)
         available = {widget.widget_id: widget for widget in page.widgets}
         action = next((option for option in frame.queue
-                       if option.widget_id in available and available[option.widget_id].supports(option.kind)
+                       if not option.external_risk
+                       and option.widget_id in available and available[option.widget_id].supports(option.kind)
                        and (live is None or (option.kind, option.widget_id) in live)
                        and (option.kind != ActionKind.TEXT or budget.model_calls_left > 0)
                        and (option.category not in {'click', 'toggle'} or frame.siblings_done < frame.max_siblings)
@@ -1987,7 +2011,8 @@ class AndroidRuntime:
             child, budget = self._frontier_frame(session.parent_goal_id, depth, state, page, budget, prior,
                                                  only_revealed=page.state_id in session.seen_state_signatures)
             if child.queue:
-                if (action is not None and action.kind == ActionKind.CLICK and prior_state is not None
+                if (frame.depth == 0 and action is not None and action.kind == ActionKind.CLICK
+                        and is_menu_launcher_control(action) and prior_state is not None
                         and state.foreground_activity == prior_state.foreground_activity
                         and sum(not option.external_risk and option.category in {'click', 'toggle'}
                                 for option in child.queue) >= 2):
@@ -2054,7 +2079,7 @@ class AndroidRuntime:
             self.write('Oracle', 'goal_assessed', assessment=asdict(verdict), verdict_source='deterministic')
             if verdict.status == 'PASS':
                 self.state = apply_goal_assessment(self.state, verdict)
-            self._complete_primary(verdict, page, evidence, device_state, True)
+            self._complete_primary(verdict.status, verdict.reason, page, evidence, device_state, True)
             return
         try:
             if progress is None:

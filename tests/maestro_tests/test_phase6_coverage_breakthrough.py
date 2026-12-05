@@ -12,15 +12,15 @@ from . import test_phase5_frontier_runtime as phase5
 from . import test_reactive_form as forms
 from .test_android_arrival_runtime import view
 from .test_phase5_frontier_runtime import case, fire, open_hub, screen, search
-from .test_window_chain import destination_with_live_work
-from maestro import android_runtime, guidance_evidence, subtree_frontier
+from .test_window_chain import destination_with_live_work, frontier_shortlist
+from maestro import android_runtime, creation_workflow, guidance_evidence, reactive_form, subtree_frontier
 from maestro.android_bridge import CandidatePool, GuidanceSource, snapshot_from_device
 from maestro.decision_backend import ModelResponse
 from maestro.goal_selection import navigation_action_key
 from maestro.guidance_evidence import FollowUpAction, GuidanceEvidence, attach_navigation_identities
 from maestro.model_data import ModelDataAgent
 from maestro.planner import FixedGoalPlanner
-from maestro.schemas import ActionKind, Budget, GoalState
+from maestro.schemas import ActionKind, Budget, GoalState, WidgetSnapshot
 
 
 def snapshot(runtime, state):
@@ -49,6 +49,210 @@ def test_generic_control_classifiers(resource, label, risk, hub):
     resource = view(resource, '')['resource_id'] if resource else None
     assert guidance_evidence.is_external_risk_control(resource, label) is risk
     assert guidance_evidence.is_structural_hub_control(resource, label) is hub
+
+
+@pytest.mark.parametrize('resource,label', [
+    ('pref_lang', ''), ('appLanguage', 'Default'), ('locale_picker', ''),
+    (None, 'Language (Default)'), (None, 'Display language'), (None, '应用语言'),
+    (None, 'Deutsch'), (None, 'Español'), (None, '日本語'), (None, 'हिन्दी'),
+    (None, 'Tiếng Việt'), (None, 'العربية'),
+])
+def test_locale_mutation_is_external_risk(resource, label):
+    resource_id = view(resource, '')['resource_id'] if resource else None
+    assert guidance_evidence.is_external_risk_control(resource_id, label)
+
+
+@pytest.mark.parametrize('only_risky', [True, False])
+def test_frontier_discovers_risk_without_dispatching_it(case, monkeypatch, only_risky):
+    risky = [view('privacy', 'Privacy Policy'), view('share', 'Share'), view('backup', 'Backup')]
+    safe = [] if only_risky else [view('details', 'Details')]
+    hub = screen('hub', *risky, *safe)
+    page = snapshot(case.runtime, hub)
+    discovered = subtree_frontier.discover_frontier_actions(hub, page, case.case.utg, frozenset())
+    assert [action.external_risk for action in discovered] == [False] * len(safe) + [True] * len(risky)
+
+    runtime = open_hub(case, monkeypatch, hub)
+    if safe:
+        fire(case, hub, hub, 'details')
+    assert runtime.prepare(hub) is None
+    assert len(case.records('follow_up_planned')) == len(safe)
+
+
+def test_live_frontier_rejects_page_with_only_external_risk(case):
+    runtime = case.runtime
+    runtime.utg = case.case.utg
+    runtime._guidance_budget = Budget(events_left=3, model_calls_left=0)
+    hub = screen('hub', view('share', 'Share'))
+    assert runtime._activate_live_frontier(hub, snapshot(runtime, hub), hub.get_id()) is None
+    assert not case.records('live_frontier_fallback_activated')
+
+
+@pytest.mark.parametrize('classify', [reactive_form._is_submit_control, creation_workflow._is_safe_submit])
+@pytest.mark.parametrize('resource,label,expected', [
+    ('apply_button', 'Stoor', True),
+    ('apply_button', '保存类别', True),
+    ('primary', '保存类别', True),
+    ('primary', 'Register account', True),
+    ('primary', 'Find open ports', True),
+    ('primary', '找到开放端口', True),
+    ('positive_button', '', True),
+    ('submit_button', 'Reset form', False),
+    ('submit_button', 'Sign in with Google', False),
+    ('submit_button', 'Login Facebook', False),
+    ('submit_button', 'Log in with Google', False),
+    ('submit_button', 'Sign up with Facebook', False),
+    ('clear_button', 'Apply changes', False),
+    ('scan_options', 'Back', False),
+])
+def test_form_submit_semantics_are_shared(classify, resource, label, expected):
+    submit = WidgetSnapshot('submit', 'button', label, view(resource, '')['resource_id'])
+    assert classify(submit) is expected
+
+
+def test_form_detection_preserves_unique_submit_contract(case):
+    before = snapshot(case.runtime, screen('before'))
+    field = view('name', '', editable=True)
+    submit = view('apply_button', 'Stoor')
+    oauth = view('secondary_login', 'Sign in with Google')
+    page = snapshot(case.runtime, screen('form', field, submit, oauth))
+    form = reactive_form.detect_reactive_form(before, page)
+    assert form is not None and form.submit.resource_id == submit['resource_id']
+    ambiguous = snapshot(case.runtime, screen('form', field, submit, view('run', 'Run task')))
+    assert reactive_form.detect_reactive_form(before, ambiguous) is None
+
+
+@pytest.mark.parametrize('depth,launcher', [(0, 'details'), (1, 'more')])
+def test_only_root_menu_launchers_are_remembered(case, monkeypatch, depth, launcher):
+    hub = screen('hub', view(launcher if depth == 0 else 'branch', 'Entry'))
+    submenu = screen('submenu', view('more', 'More options'), index=3)
+    child = screen('child', view('first', 'First'), view('second', 'Second'), index=4)
+    runtime = open_hub(case, monkeypatch, hub)
+    if depth:
+        fire(case, hub, submenu, 'branch')
+        hub = submenu
+    fire(case, hub, child, launcher)
+    frame = runtime._frontier_session.frames[-1]
+    assert frame.depth == depth + 1
+    assert frame.launcher_action is None
+
+
+def test_phase61_frontier_limits():
+    assert subtree_frontier.MAX_SIBLINGS_BY_DEPTH == (10, 4, 2)
+    assert subtree_frontier.MAX_SUBTREE_ACTIONS == 20
+
+
+@pytest.mark.parametrize('width,height,children,occluded', [
+    (1000, 1600, [4], True), (None, None, [4], True),
+    (1002, 1600, [4], False), (1000, 1600, 4, False),
+])
+def test_later_clickable_sibling_occludes_only_earlier_subtree(case, width, height, children, occluded):
+    root = dict(view('root', ''), temp_id=0, parent=-1, children=[7, 2, 3], clickable=False)
+    content = dict(view('content', ''), temp_id=7, parent=0, children=[5, 6], clickable=False)
+    covered = dict(view('item', 'Item'), temp_id=5, parent=7, bounds=[[150, 150], [250, 250]])
+    outside = dict(view('outside', 'Outside'), temp_id=6, parent=7, bounds=[[0, 0], [80, 80]])
+    overlay = dict(view('panel', ''), temp_id=2, parent=0, children=children, bounds=[[100, 100], [600, 950]])
+    foreground = dict(view('confirm', 'Confirm'), temp_id=4, parent=2, bounds=covered['bounds'])
+    later = dict(view('later', 'Later'), temp_id=3, parent=0, bounds=covered['bounds'])
+    state = screen('overlay', root, content, covered, outside, overlay, foreground, later)
+    state.width, state.height = width, height
+
+    widgets = {w.resource_id: w for w in snapshot(case.runtime, state).widgets}
+    assert widgets[covered['resource_id']].input_occluded is occluded
+    assert widgets[covered['resource_id']].supports(ActionKind.CLICK) is not occluded
+    for control in (outside, overlay, foreground, later):
+        assert widgets[control['resource_id']].supports(ActionKind.CLICK)
+
+
+@pytest.mark.parametrize('limit', ['window', 'subtree'])
+def test_final_frontier_event_returns_to_hub(case, monkeypatch, limit):
+    hub = screen('hub', view('branch', 'Branch'), view('sibling', 'Sibling'))
+    child = screen('child', view('first', 'First'), view('second', 'Second'), index=3)
+    runtime = open_hub(case, monkeypatch, hub)
+    if limit == 'window':
+        runtime.state = replace(runtime.state, budget=Budget(events_left=2, model_calls_left=0))
+    else:
+        runtime._frontier_session = replace(
+            runtime._frontier_session, total_actions=subtree_frontier.MAX_SUBTREE_ACTIONS - 2)
+    fire(case, hub, child, 'branch')
+    assert isinstance(runtime.prepare(child), phase5.Key)
+    assert case.records('follow_up_planned')[-1]['frontier_category'] == 'back'
+
+
+@pytest.mark.parametrize('overlay', ['search', 'edit', 'occluded_search'])
+def test_overlay_preserves_historical_route_for_navigation(case, monkeypatch, overlay):
+    runtime = case.runtime
+    runtime.utg = case.case.utg
+    candidate, source = navigation_candidate(case)
+    runtime.candidate = candidate
+    controls = {
+        'search': (search(),),
+        'edit': (view('field', '', editable=True), view('save', 'Save')),
+        'occluded_search': (search(),),
+    }
+    current = screen('current', view('schedule', 'Schedule'), *controls[overlay], index=7)
+    page = snapshot(runtime, current)
+    if overlay == 'occluded_search':
+        page = replace(page, widgets=(page.widgets[0], replace(page.widgets[1], input_occluded=True)))
+    monkeypatch.setattr(android_runtime, 'snapshot_from_device', lambda *_: page)
+    available = runtime.live_navigation_available(current)
+    ranked = []
+    for state_id in (7, int(candidate.state_id)):
+        _, summaries, _ = runtime._rank_guidance(
+            (candidate,), page, state_id, {int(candidate.state_id): 2},
+            {candidate.candidate_id: 0}, {}, current, sources=(source,),
+        )
+        summary = summaries[candidate.candidate_id]
+        ranked.append((summary['current_page'], summary['route_actions']))
+    live = overlay == 'occluded_search'
+    assert (available, ranked) == (live, [(live, 0 if live else 2), (True, 0)])
+
+
+@pytest.mark.parametrize('outcome,events_left', [('step', 3), ('step', 2), ('goal', 3)])
+def test_unknown_live_goal_keeps_verdict_and_explores_siblings(case, monkeypatch, outcome, events_left):
+    runtime = case.runtime
+    runtime.utg = case.case.utg
+    runtime._guidance_budget = Budget(events_left=events_left, model_calls_left=0)
+    monkeypatch.setattr('maestro.android_bridge._event_classes', lambda: (phase5.follow_up.Touch, None))
+    hub = screen('hub', view('entry', 'Entry'), view('sibling', 'Sibling'))
+    assert runtime._activate_live_frontier(hub, snapshot(runtime, hub), hub.get_id()) is not None
+    live_action = runtime._live_frontier_action
+    event = runtime.prepare(hub)
+    assert event.view is hub.views[0] and runtime.preflight(event, hub)
+    after = hub
+    if outcome == 'goal':
+        runtime.goal_contract = replace(runtime.goal_contract, kind='target_selected')
+        after = screen('changed', *hub.views)
+    case.report(event, hub, after, 'live-unknown')
+    assert [row['status'] for row in case.records('goal_finished')] == ['UNKNOWN']
+    assert live_action.family_action in runtime._attempted_follow_ups
+    if events_left >= 3:
+        continued = runtime.prepare(after)
+        assert continued is not None and continued.view is hub.views[1]
+        assert case.records('follow_up_planned')[-1]['frontier_depth'] == 0
+    else:
+        assert runtime.prepare(after) is None
+
+
+def test_retry_reserves_short_routes_without_a_long_observation():
+    entries = (
+        ('observed', {'route_actions': 5, 'coverage_score': 10}),
+        ('nearby', {'route_actions': 2, 'coverage_score': 0, 'exploration_priority': 3}),
+        ('too_far', {'route_actions': 3, 'coverage_score': 0, 'exploration_priority': 3}),
+        ('risky', {'route_actions': 1, 'coverage_score': 0, 'exploration_priority': 3,
+                   'external_risk': True}),
+    )
+    assert frontier_shortlist(*entries, limit=4) == ('observed',)
+    assert frontier_shortlist(*entries, limit=4, prefer_current_page=True) == ('nearby', 'observed')
+
+
+@pytest.mark.parametrize('flags', [
+    {'anchor_history': 'untried'}, {'unreached_navigation': True}, {'coverage_score': 1},
+])
+def test_live_candidate_reservation_uses_positive_evidence(case, flags):
+    good = (replace(case.candidate, candidate_id='live'), {'current_page': True, **flags})
+    risky = (replace(case.candidate, candidate_id='risky'),
+             {'current_page': True, 'anchor_history': 'untried', 'external_risk': True})
+    assert guidance_evidence._live_untried_candidate((risky, good), (risky,)) == good
 
 
 @pytest.mark.parametrize('graph_type', [nx.DiGraph, nx.MultiDiGraph])

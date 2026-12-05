@@ -3,7 +3,8 @@ from dataclasses import dataclass, replace
 import re
 from typing import Optional, Tuple
 
-from .creation_workflow import matches_confirmed_entry
+from .creation_workflow import _SUBMIT as _CREATION_SUBMIT
+from .creation_workflow import _is_safe_submit, _normalize_words, matches_confirmed_entry
 from .goal_oracle import GoalAssessment
 from .schemas import ActionKind, GoalStatus, WidgetSnapshot
 
@@ -11,20 +12,7 @@ from .schemas import ActionKind, GoalStatus, WidgetSnapshot
 MAX_FORM_INPUTS = 4
 
 _SEARCH_INPUT = re.compile(r'\b(?:search|find|filter|query)\b|搜索|查找|筛选', re.I)
-_SUBMIT = frozenset({
-    'save', 'create', 'add', 'done', 'ok', 'confirm', 'submit', 'apply',
-    'next', 'continue', 'accept', 'check', '下一步', '继续',
-    '保存', '创建', '添加', '完成', '确定', '确认', '提交', '应用',
-})
-_NEGATIVE = frozenset({
-    'cancel', 'delete', 'remove', 'close', 'dismiss',
-    '取消', '删除', '移除', '关闭',
-})
-
-
-def _normalize_words(text):
-    cleaned = re.sub(r'[_\-/]+', ' ', text or '').casefold()
-    return ' '.join(cleaned.split())
+_SUBMIT = _CREATION_SUBMIT | {'next', 'continue', 'accept', 'check', '下一步', '继续'}
 
 
 def _resource_tail(widget):
@@ -40,15 +28,7 @@ def _is_search_input(widget):
 
 
 def _is_submit_control(widget):
-    if (widget.widget_type not in {'button', 'clickable'} or widget.checkable
-            or widget.input_occluded or not widget.supports(ActionKind.CLICK)):
-        return False
-    label = _normalize_words(widget.text)
-    tail = _normalize_words(_resource_tail(widget))
-    tokens = set(label.split() + tail.split())
-    if label in _NEGATIVE or tokens & _NEGATIVE:
-        return False
-    return label in _SUBMIT or (not label and bool(tokens & _SUBMIT))
+    return _is_safe_submit(widget, submit_tokens=_SUBMIT)
 
 
 def _find(page, widget):

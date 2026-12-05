@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from collections import Counter
 import itertools
 import re
+import unicodedata
 
 import networkx as nx
 
@@ -271,9 +272,17 @@ def _control_name(value):
 _EXTERNAL_RISK_CONTROL = re.compile(
     r'\b(?:backup|create backup|restore backup|import file|share|share app|rate|rate app|'
     r'donate|privacy policy|terms of service|terms and conditions|forgot password|password reset|'
-    r'login facebook|login google|sign in with google|sign in with facebook|stand with)\b'
+    r'(?:log ?in|sign ?in|sign ?up)(?: with)? (?:facebook|google)|stand with)\b'
     r'|(?:创建备份|恢复备份|导入备份|分享应用|^分享$|给应用评分|应用评分|捐款|捐赠|'
     r'隐私政策|服务条款|用户协议|忘记密码|重置密码|使用\s*facebook)'
+)
+_LOCALE_MUTATION_CONTROL = re.compile(
+    r'\b(?:pref lang|app lang|app language|ui language|change language|select language|'
+    r'language pref|language settings|display language|locale)\b'
+    r'|^(?:language|language default|语言|语言 默认|应用语言|切换语言)$'
+    r'|(?<!\w)(?:afrikaans|deutsch|español|espanol|français|francais|italiano|'
+    r'português|portugues|русский|العربية|한국어|日本語|हिन्दी|polski|türkçe|'
+    r'nederlands|svenska|česky|українська|bahasa|tiếng việt|indonesian|català|euskara|galego)(?!\w)'
 )
 _STRUCTURAL_HUB_CONTROL = re.compile(
     r'\b(?:category|categories|cat|folder|folders|project|projects|notebook|settings|setting|'
@@ -284,7 +293,16 @@ _STRUCTURAL_HUB_CONTROL = re.compile(
 
 def is_external_risk_control(resource_id: str | None, *labels: str) -> bool:
     names = ((resource_id or '').rpartition('/')[2], *labels)
-    return any(_EXTERNAL_RISK_CONTROL.search(_control_name(name)) for name in names)
+    for name in filter(None, names):
+        normalized = _control_name(name)
+        if _EXTERNAL_RISK_CONTROL.search(normalized) or _LOCALE_MUTATION_CONTROL.search(normalized):
+            return True
+        # Word normalization drops combining marks used in some locale names.
+        if not name.isascii():
+            raw = ' '.join(unicodedata.normalize('NFC', name.casefold()).split())
+            if _LOCALE_MUTATION_CONTROL.search(raw):
+                return True
+    return False
 
 
 def is_structural_hub_control(resource_id: str | None, *labels: str) -> bool:
@@ -713,24 +731,23 @@ def _shortlist_tier(candidate, summary, *, unreached_first=False, prefer_current
 
 
 def _live_untried_candidate(ranked, existing):
+    def eligible(summary):
+        return (
+            summary.get('current_page')
+            and (summary.get('anchor_history') == 'untried' or summary.get('unreached_navigation')
+                 or summary.get('coverage_score', 0) > 0)
+            and not any(summary.get(flag) for flag in (
+                'dismiss_action', 'scroll_only', 'goal_verified', 'route_failed_cluster',
+                'anchor_missing_state', 'stale_ephemeral_anchor', 'external_risk',
+            ))
+        )
+
     existing_ids = {c.candidate_id for c, _ in existing}
-    if any(s.get('current_page')
-           and (s.get('anchor_history') == 'untried' or s.get('unreached_navigation'))
-           and not s.get('dismiss_action') and not s.get('scroll_only')
-           and not s.get('goal_verified') and not s.get('route_failed_cluster')
-           for _, s in existing):
+    if any(eligible(summary) for _, summary in existing):
         return None
     alternatives = [
         item for item in ranked
-        if item[0].candidate_id not in existing_ids
-        and item[1].get('current_page')
-        and (item[1].get('anchor_history') == 'untried' or item[1].get('unreached_navigation'))
-        and not item[1].get('dismiss_action')
-        and not item[1].get('scroll_only')
-        and not item[1].get('goal_verified')
-        and not item[1].get('route_failed_cluster')
-        and not item[1].get('anchor_missing_state')
-        and not item[1].get('stale_ephemeral_anchor')
+        if item[0].candidate_id not in existing_ids and eligible(item[1])
     ]
     if not alternatives:
         return None
@@ -792,9 +809,21 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
             if reserved is not None:
                 limit -= 1
         ranked = observed
-        if any(summary.get('route_actions', 0) >= 6 for _, summary in ranked):
-            short = [item for item in healthy if item[1].get('route_actions', 0) <= 4
-                     and item not in creation_slots and item != reserved]
+        if prefer_current_page or any(summary.get('route_actions', 0) >= 6 for _, summary in observed):
+            route_limit = 2 if prefer_current_page else 4
+            short = [
+                item for item in healthy if item not in creation_slots and item != reserved
+                and (item[1].get('route_actions', 0) <= route_limit
+                     or (prefer_current_page and item[1].get('current_page')))
+            ]
+            if prefer_current_page:
+                short = [
+                    (candidate, summary) for candidate, summary in short
+                    if not summary.get('external_risk')
+                    and not (is_navigation_function(candidate.function)
+                             and summary.get('anchor_history') == 'observed_transition'
+                             and summary['coverage_score'] == 0)
+                ]
             short_routes = {candidate.candidate_id for candidate, _ in short}
             short_slots = min(3, limit, len(short_routes))
             ranked = [*ranked, *(item for item in short if item not in observed)]
@@ -840,6 +869,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
             *_shortlist_tier(ranked[i][0], ranked[i][1], prefer_current_page=prefer_current_page),
             bool(ranked[i][0].navigation_identity)
             and stable_navigation_identity(ranked[i][0].navigation_identity) in nav_identities,
+            ranked[i][1].get('route_actions', 0) if prefer_current_page else 0,
             ranked[i][1]['exploration_priority'],
             not ranked[i][1].get('low_visit_cluster', False),
             -ranked[i][1]['coverage_score'],

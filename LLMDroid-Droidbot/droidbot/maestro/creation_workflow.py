@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 import re
 
 from .goal_oracle import GoalAssessment
+from .guidance_evidence import is_external_risk_control
 from .schemas import ActionKind, GoalStatus, WidgetSnapshot
 
 
@@ -20,10 +21,22 @@ _CONTAINER_ENTITIES = frozenset({
     'group', 'account', 'tag', 'collection', 'workspace',
 })
 _SEARCH_INPUT = re.compile(r'\b(?:search|find|filter|query)\b|搜索|查找|筛选', re.I)
-_SUBMIT = {'save', 'create', 'add', 'done', 'ok', 'confirm', 'submit', 'apply',
-           '保存', '创建', '添加', '完成', '确定', '确认', '提交', '应用'}
+_SUBMIT = frozenset({
+    'save', 'create', 'add', 'done', 'ok', 'confirm', 'submit', 'apply',
+    'register', 'login', 'signin', 'signup', 'start', 'run', 'scan', 'ping', 'send', 'post', 'positive',
+    '保存', '创建', '添加', '完成', '确定', '确认', '提交', '应用',
+    '新建', '登录', '注册', '开始', '运行', '扫描', '发送',
+})
+_SUBMIT_PREFIXES = (
+    '保存', '创建', '新建', '添加', '提交', '确认', '应用', '登录', '注册', '开始', '运行', '扫描',
+    '查找开放', '找到开放', 'save ', 'create ', 'add ', 'submit ', 'apply ', 'confirm ',
+    'sign in', 'log in', 'sign up', 'find open',
+)
 _CANCEL = {'cancel', '取消', 'navigate up', 'back', '转到上一层级', '返回'}
-_NEGATIVE = {'cancel', 'delete', 'remove', 'close', 'dismiss', '取消', '删除', '移除', '关闭'}
+_NEGATIVE = {
+    'cancel', 'delete', 'remove', 'close', 'dismiss', 'reset', 'clear', 'forgot', 'skip', 'back',
+    '取消', '删除', '移除', '关闭', '重置', '清除', '忘记', '跳过', '返回',
+}
 _VARIABLE = 'created_name'
 
 
@@ -36,16 +49,18 @@ def _is_search_field(widget):
     return any(_SEARCH_INPUT.search(_normalize_words(value)) for value in (widget.text, tail) if value)
 
 
-def _is_safe_submit(widget):
+def _is_safe_submit(widget, *, submit_tokens=_SUBMIT):
     if (widget.widget_type not in {'button', 'clickable'} or widget.checkable
-            or widget.input_occluded or not widget.supports(ActionKind.CLICK)):
+            or widget.input_occluded or not widget.supports(ActionKind.CLICK)
+            or is_external_risk_control(widget.resource_id, widget.text)):
         return False
     label = _normalize_words(widget.text)
     tail = _normalize_words((widget.resource_id or '').partition(':id/')[2])
-    tokens = set(label.split() + tail.split())
-    if label in _NEGATIVE or tokens & _NEGATIVE:
+    label_tokens, tail_tokens = set(label.split()), set(tail.split())
+    if label in _NEGATIVE or (label_tokens | tail_tokens) & _NEGATIVE:
         return False
-    return label in _SUBMIT or (not label and bool(tokens & _SUBMIT))
+    return (label in submit_tokens or bool(tail_tokens & submit_tokens)
+            or bool(label_tokens & submit_tokens) or label.startswith(_SUBMIT_PREFIXES))
 
 
 def is_container_entity(entity):

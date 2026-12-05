@@ -528,3 +528,13 @@ Guidance demotes controls with generic external-exit risk, deduplicates equivale
 The frontier keeps three frames with sibling limits of eight, three, and two, at most 18 actions and eight backtracks per subtree, and at most two vertical scrolls per frame. It samples up to two controls per repeated list family, favors structural controls, and can traverse known gateways to unexplored in-app destinations. Peer tabs re-anchor the current frame. A return to a parent can reopen a launcher once when its child still has work. Fresh observations can resume queued work after a missing read-only result, and failed follow-up forms can return control to the frontier. Visible progress indicators allow up to two settling captures.
 
 Data requests name the exact widget and variable and describe the printable ASCII transport constraint. A rejected generation proposal gets one budgeted correction with the same validator. Stage A verifies these contracts with synthetic tests. Stage B measures method coverage growth on devices.
+
+## Phase 6.1 — Generic coverage fixes
+
+- Frontier discovery labels locale switchers, language rows, and other external-risk controls for diagnostics. Frontier dispatch and live fallback selection skip these controls.
+- Reactive and creation forms recognize submit controls by resource-name tokens and multi-word or localized labels. Negative actions and controls flagged as external risk are excluded. Reactive forms still require exactly one eligible submit control.
+- Only root-level menu, overflow, drawer, floating action, or add and create launchers can reopen once when their child has work. Sibling limits are 10, 4, and 2 by depth. Each subtree permits 20 actions and eight backtracks.
+- Live snapshots mark controls as occluded when their centers fall inside a large clickable overlay in a later sibling branch. Search and editable forms suppress cross-state live navigation matching. The frontier reserves its final action at depth for BACK. An observed live fallback that finishes UNKNOWN keeps that verdict and can explore untried siblings with at least two events left.
+- Guidance retries reserve up to three available slots for healthy current-page candidates or routes of at most two actions. Previously visited navigation without new follow-up evidence stays out of that reservation. Current-page candidates with positive coverage evidence can qualify for live reservation.
+
+The offline regression suite passed all 830 tests with 93.01% MAESTRO statement coverage.

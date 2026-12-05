@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from itertools import islice
+from itertools import chain, islice
 
 from .goal_selection import GoalCandidate, is_navigation_function
 from .guidance_pool import cluster_function_names, guidance_overview, maestro_cluster_order
@@ -167,6 +167,76 @@ def _timeplanner_occluded_views(views, dimensions):
     return covered
 
 
+def _descendant_views(view, views_by_id):
+    children = view.get("children")
+    if not isinstance(children, (list, tuple)):
+        return
+    pending = list(children)
+    seen = {view.get("temp_id")}
+    while pending:
+        child_id = pending.pop()
+        if type(child_id) is not int or child_id in seen or child_id not in views_by_id:
+            continue
+        seen.add(child_id)
+        child = views_by_id[child_id]
+        yield child
+        children = child.get("children")
+        if isinstance(children, (list, tuple)):
+            pending.extend(children)
+
+
+def _covered_sibling_subtree(view, views_by_id, dimensions, region):
+    descendants = _descendant_views(view, views_by_id)
+    first = next(descendants, None)
+    if first is None:
+        return
+    left, top, right, bottom = region
+    for node in chain((view, first), descendants):
+        bounds = _observed_bounds(node, dimensions)
+        if bounds is None:
+            continue
+        x = (bounds[0] + bounds[2]) // 2
+        y = (bounds[1] + bounds[3]) // 2
+        if left <= x < right and top <= y < bottom:
+            yield id(node)
+
+
+def _generic_sibling_occluded_views(views, dimensions):
+    """Detect large clickable layers covering earlier sibling branches."""
+    views_by_id = {view["temp_id"]: view for view in views if type(view.get("temp_id")) is int}
+    order = {view["temp_id"]: index for index, view in enumerate(views)
+             if type(view.get("temp_id")) is int}
+    siblings_by_parent = defaultdict(list)
+    for view in views:
+        parent = view.get("parent")
+        if (view.get("visible") is True and type(parent) is int and parent in views_by_id
+                and type(view.get("temp_id")) is int):
+            siblings_by_parent[parent].append(view)
+
+    width, height = dimensions
+    min_width = width / 2 if type(width) is int else 400
+    min_height = height / 2 if type(height) is int else 800
+    covered = set()
+    for siblings in siblings_by_parent.values():
+        for overlay in siblings:
+            if (overlay.get("enabled") is not True or overlay.get("clickable") is not True
+                    or not overlay.get("children")):
+                continue
+            region = _observed_bounds(overlay, dimensions)
+            if region is None:
+                continue
+            left, top, right, bottom = region
+            if right - left < min_width or bottom - top < min_height:
+                continue
+            if not any(child.get("visible") is True for child in _descendant_views(overlay, views_by_id)):
+                continue
+            for underneath in siblings:
+                if order[underneath["temp_id"]] >= order[overlay["temp_id"]]:
+                    break
+                covered.update(_covered_sibling_subtree(underneath, views_by_id, dimensions, region))
+    return covered
+
+
 def _descendant_label(view, views_by_id, *, max_parts=3, max_chars=120):
     """Collect visible static text inside a labelless clickable container without crossing inner controls."""
     children = view.get("children")
@@ -228,6 +298,8 @@ def _visible_rows(state, *, live=False):
     native_events = _native_events_by_view(state)
     occluded = (_timeplanner_occluded_views(state.views, dimensions)
                 if live and package == _TIMEPLANNER else set())
+    if live:
+        occluded |= _generic_sibling_occluded_views(state.views, dimensions)
     views_by_id = {view["temp_id"]: view for view in state.views if type(view.get("temp_id")) is int}
     for view in state.views:
         if not view.get("visible") or view.get("password") or view.get("is_password"):

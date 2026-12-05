@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from math import isfinite
+import re
 
 from .android_bridge import _ancestor_ids, _native_events_by_view, _package_name, _text, _widget_bindings
 from .decision_backend import ModelRequest, ModelResponse
@@ -18,8 +19,8 @@ from .schemas import ActionKind
 
 
 MAX_FRONTIER_DEPTH = 3
-MAX_SIBLINGS_BY_DEPTH = (8, 3, 2)
-MAX_SUBTREE_ACTIONS = 18
+MAX_SIBLINGS_BY_DEPTH = (10, 4, 2)
+MAX_SUBTREE_ACTIONS = 20
 MAX_BACKTRACKS = 8
 MAX_SCROLLS_PER_FRAME = 2
 STALL_BREAKER_LIMIT = 3
@@ -31,6 +32,9 @@ _TAB_GROUP_TOKENS = {
     'nav tab', 'bottom nav', 'bottom navigation', 'bottom navigation view', 'bottom bar',
     'navigation bar', 'tab bar', 'tab layout', 'tab strip', 'tabs', 'segmented control', 'segments layout',
 }
+_MENU_LAUNCHER = re.compile(
+    r'\b(?:fab|menu|overflow|more|drawer|actions|add|create)\b|^(?:更多|更多选项|菜单|新建|添加)$'
+)
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,11 @@ class FrontierAction:
     category: str
     structural_priority: bool = False
     external_risk: bool = False
+
+
+def is_menu_launcher_control(action: FrontierAction) -> bool:
+    names = ((action.resource_id or '').rpartition('/')[2], action.label)
+    return any(_MENU_LAUNCHER.search(_control_name(name)) for name in names)
 
 
 @dataclass(frozen=True)
