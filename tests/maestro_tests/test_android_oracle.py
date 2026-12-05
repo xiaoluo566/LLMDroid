@@ -4,12 +4,18 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'LLMDroid-Droidbot' / 'droidbot'))
 
 from maestro.android_oracle import AndroidOracle, ModelAndroidOracle, assess, propose_rule
+from maestro.android_bridge import bind_event
+from maestro.data_agent import RuleBasedDataAgent
 from maestro.decision_backend import FakeDecisionBackend, ModelResponse, ResponseFormatError
 from maestro.cooperation import Feedback, merge_assessment
+from maestro.goal_selection import step_binding
+from maestro.graph import decide_once
 from maestro.schemas import (
     ActionKind, ActionProposal, ExecutionRecord, GoalSpec, PageSnapshot,
     VariableProposal, WidgetSnapshot,
@@ -117,6 +123,41 @@ class AndroidOracleTests(unittest.TestCase):
         evidence = AndroidOracle().evidence_requests(state, replace(self.before, state_version=2), feedback)
         self.assertTrue(evidence.evidence_requests)
         self.assertTrue(any('title' in request for request in evidence.evidence_requests))
+
+    def test_back_is_grounded_in_the_current_page_without_a_widget(self):
+        for step in ('back', 'back:android:back'):
+            with self.subTest(step=step), patch.object(
+                    PageSnapshot, 'find_widget', side_effect=AssertionError('BACK is a system key')
+            ), patch('maestro.android_bridge._key_event_class', return_value=SimpleNamespace):
+                state = replace(self.state, subgoals=(step,), current_subgoal=step)
+                before = replace(self.before, widgets=())
+                decision = decide_once(state, before, None, RuleBasedDataAgent())
+                action = decision.result.action
+                self.assertIsNotNone(action)
+                self.assertEqual((action.kind, action.widget_id), (ActionKind.BACK, 'android:back'))
+                self.assertEqual(step_binding(step), (action.kind, action.widget_id))
+                self.assertEqual(decision.state.pending_action_id, action.action_id)
+
+                rule = propose_rule(action, decision.state, before)
+                self.assertEqual(rule.kind, 'ui_change')
+                self.assertEqual(rule.widget_id, action.widget_id)
+                self.assertIsNone(rule.resource_id)
+                self.assertIsNone(rule.expected_text)
+                self.assertIsNone(rule.swipe_baseline)
+                native = SimpleNamespace(state_str=before.state_id)
+                self.assertEqual(bind_event(action, native, before, decision.state).name, 'BACK')
+                with self.assertRaises(ValueError):
+                    bind_event(action, SimpleNamespace(state_str='other'), before, decision.state)
+
+                feedback = Feedback('f', 'run', 'goal', action.action_id, 2, 'ORACLE_UNCERTAIN',
+                                    'No UI change verified', ('events/1.json',))
+                observed = decision.state.apply_execution(
+                    ExecutionRecord(action.action_id, True, 1, 2, 'OBSERVED'))
+                for state_id, expected in [('screen', 'UNKNOWN'), ('previous', 'PASS')]:
+                    after = replace(before, state_version=2, state_id=state_id)
+                    self.assertEqual(assess(rule, observed, after, 'states/after.json').status, expected)
+                evidence = AndroidOracle().evidence_requests(observed, after, feedback)
+                self.assertEqual(evidence.evidence_requests, ('Capture UI state after BACK',))
 
     def test_model_oracle_requests_a_frozen_rule_in_its_own_context(self):
         backend = FakeDecisionBackend({'oracle': {'kind': 'text_equals', 'widget_id': 'title'}})

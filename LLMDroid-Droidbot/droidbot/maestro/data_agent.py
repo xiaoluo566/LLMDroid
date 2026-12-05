@@ -20,13 +20,16 @@ class RuleBasedDataAgent:
         operation, _, widget_id = subgoal.partition(":")
         kind = _ACTIONS_WITHOUT_VALUE.get(operation)
         if kind is not None:
-            widget = snapshot.find_widget(widget_id)
-            if not widget.supports(kind):
-                raise DataProposalError(f"控件 {widget_id} 不支持 {kind.value} 动作")
+            if kind == ActionKind.BACK:
+                widget_id = widget_id or "android:back"
+            else:
+                widget = snapshot.find_widget(widget_id)
+                if not widget.supports(kind):
+                    raise DataProposalError(f"控件 {widget_id} 不支持 {kind.value} 动作")
             return ActionProposal(
                 action_id=f"{state.run_id}-{state.goal_id}-action-{state.revision + 1}",
                 kind=kind,
-                widget_id=widget.widget_id,
+                widget_id=widget_id,
                 source_state_version=snapshot.state_version,
             )
 

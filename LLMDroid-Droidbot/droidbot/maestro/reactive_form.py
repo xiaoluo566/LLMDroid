@@ -8,11 +8,12 @@ from .goal_oracle import GoalAssessment
 from .schemas import ActionKind, GoalStatus, WidgetSnapshot
 
 
-MAX_FORM_INPUTS = 2
+MAX_FORM_INPUTS = 4
 
 _SEARCH_INPUT = re.compile(r'\b(?:search|find|filter|query)\b|搜索|查找|筛选', re.I)
 _SUBMIT = frozenset({
     'save', 'create', 'add', 'done', 'ok', 'confirm', 'submit', 'apply',
+    'next', 'continue', 'accept', 'check', '下一步', '继续',
     '保存', '创建', '添加', '完成', '确定', '确认', '提交', '应用',
 })
 _NEGATIVE = frozenset({

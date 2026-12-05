@@ -9,6 +9,7 @@ class ActionKind(str, Enum):
     CLICK = "CLICK"
     TEXT = "TEXT"
     ENTER = "ENTER"
+    BACK = "BACK"
     LONG_PRESS = "LONG_PRESS"
     SWIPE_UP = "SWIPE_UP"
     SWIPE_DOWN = "SWIPE_DOWN"

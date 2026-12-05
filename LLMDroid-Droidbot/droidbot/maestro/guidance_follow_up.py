@@ -34,7 +34,7 @@ def is_commit_control(widget, label=''):
                for value in (widget.text, resource_name, label) if value)
 
 
-def live_click_identity(state, page, action):
+def live_click_identity(state, page, action, *, current_actions=None, native_views=None):
     if state is None or page.state_id != state.state_str or action.kind != ActionKind.CLICK:
         return None
     package = _package_name(state)
@@ -45,12 +45,12 @@ def live_click_identity(state, page, action):
     except KeyError:
         return None
     if (widget.resource_id != (action.resource_id or None) or widget.input_occluded
-            or widget.selected or widget.checked or not widget.supports(ActionKind.CLICK)):
+            or (widget.selected and not widget.checkable) or not widget.supports(ActionKind.CLICK)):
         return None
     if is_commit_control(widget, action.label):
         return None
     views_by_id = {view['temp_id']: view for view in state.views if type(view.get('temp_id')) is int}
-    live = _unique_family_action(state, page, views_by_id)
+    live = _unique_family_action(state, page, views_by_id) if native_views is None else native_views
     view = live.get(widget.widget_id)
     if view is None:
         return None
@@ -62,8 +62,11 @@ def live_click_identity(state, page, action):
         identity = _labeled_family_action(state, widget, view, ActionKind.CLICK, views_by_id)
     if identity is None:
         return None
-    _, current_actions = _destination_actions(state, set())
-    current = next((item for item in current_actions.values() if item.widget_id == action.widget_id), None)
+    if current_actions is None:
+        _, actions = _destination_actions(state, set())
+        current = next((item for item in actions.values() if item.widget_id == action.widget_id), None)
+    else:
+        current = current_actions.get(action.widget_id)
     if (current is None or current.widget_id != action.widget_id or current.kind != ActionKind.CLICK
             or _COMMIT_CONTROL.match(_control_name(current.label))):
         return None

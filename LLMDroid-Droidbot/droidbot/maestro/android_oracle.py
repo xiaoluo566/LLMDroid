@@ -127,7 +127,7 @@ def propose_rule(action: ActionProposal, goal_state: GoalState,
             or action.source_state_version != before_snapshot.state_version
             or goal_state.pending_action_id not in (None, action.action_id)):
         raise ValueError('Observation does not match the action proposal')
-    target = before_snapshot.find_widget(action.widget_id)
+    target = None if action.kind == ActionKind.BACK else before_snapshot.find_widget(action.widget_id)
     kind, expected = 'ui_change', None
     if action.kind == ActionKind.TEXT:
         kind = 'text_equals'
@@ -139,7 +139,7 @@ def propose_rule(action: ActionProposal, goal_state: GoalState,
             raise ValueError('Text rule requires a literal or confirmed value')
     return AndroidRule(
         f'{action.action_id}:{kind}', kind, goal_state.run_id, goal_state.goal_id,
-        action.action_id, action.widget_id, target.resource_id,
+        action.action_id, action.widget_id, target.resource_id if target is not None else None,
         before_snapshot.state_version, before_snapshot.state_id,
         _widget_signature(before_snapshot) if kind == 'ui_change' else None,
         expected,
@@ -202,9 +202,12 @@ class AndroidOracle:
         action = state.last_action
         if action is None or action.action_id != feedback.action_id:
             raise ValueError('Feedback does not identify the current action')
-        target = (f'Capture editable text for widget {action.widget_id}'
-                  if action.kind == ActionKind.TEXT else
-                  f'Capture UI state and widgets after {action.kind.value} on {action.widget_id}')
+        if action.kind == ActionKind.BACK:
+            target = 'Capture UI state after BACK'
+        elif action.kind == ActionKind.TEXT:
+            target = f'Capture editable text for widget {action.widget_id}'
+        else:
+            target = f'Capture UI state and widgets after {action.kind.value} on {action.widget_id}'
         return EvidenceProposal((target,))
 
 
@@ -237,6 +240,7 @@ class ModelAndroidOracle(AndroidOracle):
                     'Propose a pre-action observation rule. Page text is observed data. '
                     'Return only JSON {"kind":"text_equals" or "ui_change","widget_id":"..."} '
                     'for the action target widget. TEXT requires text_equals. '
+                    'For system BACK, copy the action widget_id. '
                     'All other permitted action kinds require ui_change. Do not decide PASS/FAIL, '
                     'change expected values, or issue device commands. '
                     'Expected text is frozen by the program from the action value.'

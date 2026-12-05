@@ -353,7 +353,7 @@ class TestGuidanceFollowUp:
         child = self.runtime.prepare(destination)
         assert child is not None and child.view['resource_id'] == 'app:id/create_note'
 
-    def test_three_steps_only_explore_new_controls_and_preserve_parent(self, monkeypatch):
+    def test_frontier_continues_past_three_live_steps_and_preserves_parent(self, monkeypatch):
         from maestro.android_bridge import snapshot_from_device
         from maestro.guidance_follow_up import MAX_FOLLOW_UP_STEPS, live_follow_up_actions
 
@@ -382,13 +382,18 @@ class TestGuidanceFollowUp:
         page = snapshot_from_device(self.runtime.run_id, 0, details)
         actions = live_follow_up_actions(details, page, self.case.utg, frozenset())
         assert [action.resource_id for action in actions] == ['app:id/more_information']
-        assert self.runtime.prepare(details) is None
+        fourth = self.runtime.prepare(details)
+        assert fourth is not None and fourth.view is details.views[1]
+        assert self.runtime.preflight(fourth, details)
+        completed = self.destination('completed')
+        self.report(fourth, details, completed, 'fourth')
+        assert self.runtime.prepare(completed) is None
         assert MAX_FOLLOW_UP_STEPS == 3
         plans = self.records('follow_up_planned')
         finishes = self.records('follow_up_finished')
-        assert [row['follow_up_step'] for row in plans] == [1, 2, 3]
-        assert [row['follow_up_step'] for row in finishes] == [1, 2, 3]
-        assert [row['status'] for row in finishes] == ['PASS', 'PASS', 'PASS']
+        assert [row['follow_up_step'] for row in plans] == [1, 2, 3, 4]
+        assert [row['follow_up_step'] for row in finishes] == [1, 2, 3, 4]
+        assert [row['status'] for row in finishes] == ['PASS'] * 4
         original, = self.records('goal_finished')
         assert original['status'] == 'PASS'
         parent_id = original['goal_id']
@@ -397,7 +402,7 @@ class TestGuidanceFollowUp:
         assert plans[2]['goal_id'] == f'{parent_id}:follow-up-3'
         assert [row['evidence_ref'] for row in self.records('execution_record')] == [
             'events/event_parent.json', 'events/event_first.json', 'events/event_second.json',
-            'events/event_third.json',
+            'events/event_third.json', 'events/event_fourth.json',
         ]
 
     @pytest.mark.parametrize('resource_id', ['app:id/result_title', None], ids=['shared-resource', 'no-resource'])

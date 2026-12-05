@@ -6,6 +6,7 @@ from typing import Optional
 from .data_agent import DataProposalError
 from .decision_backend import ResponseFormatError
 from .schemas import (
+    ActionKind,
     ActionProposal,
     DecisionKind,
     DecisionResult,
@@ -128,9 +129,10 @@ def decide_once(
 
 
 def _accept_action(state, snapshot, action, plan):
-    widget = snapshot.find_widget(action.widget_id)
-    if not widget.supports(action.kind):
-        raise ValueError(f"目标控件不支持 {action.kind.value} 动作")
+    if action.kind != ActionKind.BACK:
+        widget = snapshot.find_widget(action.widget_id)
+        if not widget.supports(action.kind):
+            raise ValueError(f"目标控件不支持 {action.kind.value} 动作")
     state = state.with_pending_action(action)
     return DecisionOutcome(
         result=DecisionResult(

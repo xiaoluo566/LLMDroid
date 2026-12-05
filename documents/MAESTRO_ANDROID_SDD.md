@@ -509,3 +509,14 @@ TimePlanner 的实机 Trace 显示 Timer 和 Note 已绑定且有到达路线，
 在复现运行时的 Windows/API35 兼容层上叠加本分支的 MAESTRO 模块和 policy、事件发送钩子。使用复现虚拟环境和模型配置，从环境变量读取凭据。DroidBot 原入口继续传入 APK、设备、输出路径、dfs_greedy 和 androlog。复现记录的 TimePlanner 配置为 3600 秒、间隔 3 秒、事件上限 100000、窗口 80。APK/设备信息与源码哈希记录在运行 manifest。
 
 maestro-trace.jsonl 中先关联候选与 Planner 请求，再按 action_id 关联动作提案、冻结的 Oracle 规则、InputManager 回调、EventLog JSON 和页面快照。EventLog 文件必须可解析并与前后页面匹配。Oracle 使用确定性规则；文本匹配表示指定输入字段经观察达到预期值，点击变化表示观察到 UI 效果。功能级成功仍需对应目标的语义判定。
+
+
+## Phase 5 — Deep frontier exploration and backtracking
+
+Compact guidance uses a shared window of 40 events, 16 model calls, and two replans. It can complete up to five goals and stops chaining once two goals yield no novelty. Candidate ranking favors short routes and unvisited activities, penalizes fragile replays and saturated hubs, and reserves shortlist space for healthy short routes. When the initial pool is empty or a retry lacks a useful live candidate, the runtime can activate a grounded live action without a goal-selection model call.
+
+A verified primary goal can start a subtree frontier at its destination. The frontier explores up to three frames, with click and toggle sibling limits of six, two, and one by depth. It can also try a search, a long press, and up to two vertical scrolls per frame. It rescans revealed controls, retains queued siblings across trips, and can use a single model call to order a rich hub. Invalid or late planner replies fall back to deterministic ranking.
+
+System `BACK` binds without a widget and still requires the prepared page to match at dispatch. The frontier uses it only after leaving a hub, stops after two no-op returns, and enforces six backtracks, 14 dispatched frontier actions, and three consecutive steps without UI change. Search can issue `ENTER` after verified text input to a focused field. A detected form can suspend exploration and resume it after a verified finish. Form input is capped at four fields and by the available event and model budgets.
+
+The runtime keeps `follow_up_planned` and `follow_up_finished` compatible with existing trace consumers. Planning records include `frontier_depth` and `frontier_category`. Stage A passed 716 synthetic tests with 92.91% MAESTRO statement coverage. Device-level method coverage growth remains a Stage B measurement.

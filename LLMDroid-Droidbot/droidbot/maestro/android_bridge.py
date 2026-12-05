@@ -461,6 +461,11 @@ def bind_event(action, state, snapshot, goal_state):
             or goal_state.last_action != action):
         raise ValueError("设备动作与当前任务或页面观察不匹配")
 
+    if action.kind == ActionKind.BACK:
+        if state.state_str != snapshot.state_id:
+            raise ValueError("设备动作与当前任务或页面观察不匹配")
+        return _key_event_class()(name="BACK")
+
     fresh = {widget.widget_id: (widget, view) for widget, view in _widget_bindings(state, live=True)}
     current = fresh.get(action.widget_id)
     if current is not None and current[0].input_occluded:

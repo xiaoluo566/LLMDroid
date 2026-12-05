@@ -164,7 +164,7 @@ class TestCompactGuidance:
         self.backend.responses['goal_selection'] = {'candidate_id': 'c2'}
         assert self.select((first, next_), live, retry=True) == next_
         assert [c['candidate_id'] for c in self.backend.requests[-1].payload['candidates']] == ['c2']
-        assert self.runtime.state.budget.model_calls_left == 10
+        assert self.runtime.state.budget.model_calls_left == 14
         self.runtime.block_navigation('utg_paths_exhausted')
         assert self.runtime.claim_guidance_retry() is False
         triggers = [row for row in self.case.trace() if row['event'] in ('low_growth', 'guidance_retry')]
@@ -201,7 +201,7 @@ class TestCompactGuidance:
         assert self.runtime.claim_guidance_retry() is False
         self.backend.responses['goal_selection'] = {'candidate_id': 'c1'}
         assert self.select((first,), live, retry=True) == first
-        assert self.runtime.state.budget.model_calls_left == 10
+        assert self.runtime.state.budget.model_calls_left == 14
         assert [row['event'] for row in self.case.trace()].count('low_growth') == 1
 
     def test_conflicting_candidate_identity_cannot_be_hidden_by_shortlist(self):
@@ -555,7 +555,7 @@ class TestCompactGuidance:
             picked = self.select((first, backup), live, retry=True)
         assert picked == backup
         assert len(calls) == 2
-        assert self.runtime._guidance_budget.model_calls_left == 9
+        assert self.runtime._guidance_budget.model_calls_left == 13
         assert any(row['event'] == 'guidance_choice_timeout_retry' for row in self.case.trace())
 
         non_timeout_calls = []

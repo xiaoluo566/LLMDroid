@@ -8,7 +8,8 @@ from . import test_android_arrival_runtime as fixture
 from . import test_guidance_follow_up_runtime as follow_up
 from maestro.android_bridge import snapshot_from_device
 from maestro.decision_backend import ModelResponse
-from maestro.schemas import Budget
+from maestro.schemas import Budget, GoalSpec
+from maestro.session import create_goal_state
 
 
 def editor(fingerprint, *values, extra=()):
@@ -22,19 +23,53 @@ def snapshot(page, version):
     return snapshot_from_device('run', version, page)
 
 
-def test_reactive_form_limits_input_to_two_fields():
+def test_reactive_form_limits_input_to_four_fields():
     from maestro.reactive_form import MAX_FORM_INPUTS
 
-    assert MAX_FORM_INPUTS == 2
+    assert MAX_FORM_INPUTS == 4
 
 
-@pytest.mark.parametrize('field_count', [1, 2])
+@pytest.mark.parametrize('field_count', [1, 2, 4])
 def test_detects_new_form_without_cancel_button(field_count):
     from maestro.reactive_form import detect_reactive_form
 
     before = fixture.page(fixture.view('details', 'Edit details'), fingerprint='records')
     opened = editor('editor', *([''] * field_count))
-    assert detect_reactive_form(snapshot(before, 0), snapshot(opened, 1)) is not None
+    form = detect_reactive_form(snapshot(before, 0), snapshot(opened, 1))
+    assert form is not None
+    assert len(form.fields) == field_count
+
+
+@pytest.mark.parametrize('events,model_calls,expected', [(8, 8, 4), (4, 8, 3), (8, 2, 2)])
+def test_begin_reactive_form_reserves_one_event_for_submit(events, model_calls, expected):
+    from maestro.reactive_form import begin_reactive_form, detect_reactive_form
+
+    before = snapshot(fixture.page(fingerprint='entries'), 0)
+    opened = snapshot(editor('editor', '', '', '', '', ''), 1)
+    form = detect_reactive_form(before, opened)
+    state = replace(create_goal_state('run', GoalSpec('goal', 'Edit entry', ('click:edit',)), 1),
+                    budget=Budget(events_left=events, model_calls_left=model_calls))
+    progress, next_state = begin_reactive_form(form, state, opened, 'observed')
+    assert len(progress.form.fields) == expected
+    assert next_state.budget == state.budget
+
+
+@pytest.mark.parametrize('label', ['Next', 'Continue', 'Accept', 'Check', '下一步', '继续'])
+def test_reactive_form_accepts_generic_progress_controls(label):
+    from maestro.reactive_form import detect_reactive_form
+
+    before = snapshot(fixture.page(fingerprint='entries'), 0)
+    field = fixture.view('field', '', editable=True)
+    advance = fixture.view('advance', label)
+    cancel = fixture.view('cancel_advance', label)
+
+    def detect(*views):
+        return detect_reactive_form(before, snapshot(fixture.page(*views, fingerprint='step'), 1))
+
+    assert detect(field, advance) is not None
+    assert detect(advance) is None
+    assert detect(field, cancel) is None
+    assert detect(field, advance, fixture.view('confirm', 'Confirm')) is None
 
 
 @pytest.mark.parametrize('resource,label', [('search_records', ''), ('field', 'Filter'), ('field', '查找')])

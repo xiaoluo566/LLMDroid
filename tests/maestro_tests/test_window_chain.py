@@ -26,16 +26,16 @@ def window(monkeypatch):
         case.report(event, case.origin, destination, 'window-primary')
         assert [row['status'] for row in case.records('goal_finished')] == ['PASS']
         assert case.runtime.prepare(destination) is None
-        case.runtime._guidance_budget = Budget(events_left=10, model_calls_left=4, replans_left=1)
+        case.runtime._guidance_budget = Budget(events_left=6, model_calls_left=2, replans_left=1)
         yield case, completed_candidate, destination
     finally:
         case.teardown_method()
 
 
-def test_window_chain_caps_two_goals():
+def test_window_chain_caps_five_goals():
     from maestro.android_runtime import MAX_WINDOW_GOALS
 
-    assert MAX_WINDOW_GOALS == 2
+    assert MAX_WINDOW_GOALS == 5
 
 
 def test_window_chain_rejects_compact_window_without_pass(monkeypatch):
@@ -55,9 +55,9 @@ def test_window_chain_requires_safe_budget_and_no_failure_retry(window, conditio
     case, _, _ = window
     runtime = case.runtime
     if condition == 'events':
-        runtime._guidance_budget = replace(runtime._guidance_budget, events_left=9)
+        runtime._guidance_budget = replace(runtime._guidance_budget, events_left=5)
     elif condition == 'model_calls':
-        runtime._guidance_budget = replace(runtime._guidance_budget, model_calls_left=3)
+        runtime._guidance_budget = replace(runtime._guidance_budget, model_calls_left=1)
     elif condition == 'uncertain':
         runtime.uncertain_write = True
     else:
@@ -115,7 +115,7 @@ def complete_window_navigation(case, monkeypatch, name, *, index, retry=False, c
     assert runtime.prepare(selected) is None
 
 
-def test_window_chain_allows_second_goal_after_retry_passes_then_stops_at_cap(monkeypatch):
+def test_window_chain_allows_second_goal_after_retry_passes(monkeypatch):
     case = follow_up.TestGuidanceFollowUp()
     case.setup_method()
     try:
@@ -133,24 +133,27 @@ def test_window_chain_allows_second_goal_after_retry_passes_then_stops_at_cap(mo
         complete_window_navigation(case, monkeypatch, 'log', index=6, chain=True)
         assert [row['status'] for row in case.records('goal_finished')] == ['BLOCKED', 'PASS', 'PASS']
         assert runtime._window_goals_completed == 2
-        assert runtime.claim_window_chain() is False
+        assert runtime.claim_window_chain() is True
     finally:
         case.teardown_method()
 
 
-def test_window_chain_allows_second_goal_then_stops_at_cap(window, monkeypatch):
+def test_window_chain_runs_up_to_five_goals(window, monkeypatch):
     case, _, _ = window
     runtime = case.runtime
     runtime._guidance_budget = replace(runtime._guidance_budget, events_left=12, model_calls_left=6)
 
-    assert runtime.claim_window_chain() is True
-    assert runtime.claim_window_chain() is False
-    complete_window_navigation(case, monkeypatch, 'statistics', index=4, chain=True)
+    for index, name in enumerate(('index', 'history', 'archive', 'profile'), start=2):
+        assert runtime.claim_window_chain() is True
+        assert runtime.claim_window_chain() is False
+        complete_window_navigation(case, monkeypatch, name, index=index * 2, chain=True)
 
-    assert [row['status'] for row in case.records('goal_finished')] == ['PASS'] * 2
-    assert [row['candidate_id'] for row in case.records('window_chain_started')] == ['statistics']
-    assert runtime._window_goals_completed == 2
-    assert (runtime._guidance_budget.events_left, runtime._guidance_budget.model_calls_left) == (11, 5)
+    assert [row['status'] for row in case.records('goal_finished')] == ['PASS'] * 5
+    assert [row['candidate_id'] for row in case.records('window_chain_started')] == [
+        'index', 'history', 'archive', 'profile',
+    ]
+    assert runtime._window_goals_completed == 5
+    assert (runtime._guidance_budget.events_left, runtime._guidance_budget.model_calls_left) == (8, 2)
     assert runtime.claim_window_chain() is False
 
 
@@ -461,3 +464,73 @@ def test_choose_guidance_prioritizes_current_page_unreached_or_first_entry_navig
     assert 'navigation_success_origins' in instruction
     assert 'first_entry' in instruction and 'unreached_navigation' in instruction
     assert '当前页未达导航' in instruction or '解锁全新' in instruction
+    assert all(name in instruction for name in ('saturated_hub', 'unvisited_module', 'route_actions'))
+
+
+@pytest.mark.parametrize('actions,expected', [(-1, 1), (0, 1), (1, 2), (3, 4), (4, 9), (5, 11), (6, 25)])
+def test_effective_route_cost_penalizes_fragile_routes(actions, expected):
+    from maestro.guidance_evidence import effective_route_cost
+
+    assert effective_route_cost(actions) == expected
+
+
+def frontier_shortlist(*entries, limit=5, prefer_current_page=False):
+    from maestro.goal_selection import GoalCandidate
+    from maestro.guidance_evidence import guidance_shortlist
+
+    candidates = tuple(GoalCandidate('run', name, name, 'Open detail', 'test', name)
+                       for name, _ in entries)
+    summaries = {name: dict({
+        'coverage_score': 1.0, 'first_entry': False, 'exploration_priority': 2,
+        'navigation_no_transition_origins': 0, 'source_rank': index, 'route_actions': 1,
+        'goal_verified': False, 'recent_route_failure': False,
+    }, **flags) for index, (name, flags) in enumerate(entries)}
+    return tuple(candidate.candidate_id for candidate, _ in guidance_shortlist(
+        candidates, summaries, limit=limit, prefer_current_page=prefer_current_page))
+
+
+def test_shortlist_prefers_unvisited_modules_and_fresh_hubs():
+    assert frontier_shortlist(
+        ('saturated', {'saturated_hub': True, 'coverage_score': 12.0}),
+        ('visited', {}),
+        ('unvisited', {'unvisited_module': True}),
+        limit=3,
+    ) == ('unvisited', 'visited', 'saturated')
+    assert frontier_shortlist(
+        ('fresh', {'unvisited_module': True}),
+        ('here', {'current_page': True, 'saturated_hub': True}),
+        limit=1, prefer_current_page=True,
+    ) == ('here',)
+
+
+def test_shortlist_reserves_healthy_short_routes_even_if_long_routes_score_higher():
+    long_routes = tuple((f'long-{i}', {'route_actions': 6, 'coverage_score': 10.0}) for i in range(5))
+    short_routes = tuple((f'short-{i}', {'route_actions': i + 1}) for i in range(4))
+    choices = frontier_shortlist(*long_routes, *short_routes)
+    assert len(choices) == 5
+    assert choices[:3] == ('short-0', 'short-1', 'short-2')
+    assert frontier_shortlist(*long_routes, *short_routes, limit=2) == ('short-0', 'short-1')
+
+
+def test_short_route_reservation_admits_unvisited_candidates_without_observed_follow_ups():
+    choices = frontier_shortlist(
+        ('long', {'route_actions': 6, 'coverage_score': 10.0}),
+        ('short', {'route_actions': 4, 'coverage_score': 0, 'exploration_priority': 3,
+                   'unvisited_module': True}),
+        ('stale', {'route_actions': 1, 'coverage_score': 0, 'exploration_priority': 3,
+                   'stale_ephemeral_anchor': True}),
+        limit=2,
+    )
+    assert choices == ('short', 'long')
+
+
+def test_short_route_reservation_preserves_creation_and_live_comparison_slots():
+    choices = frontier_shortlist(
+        ('long', {'route_actions': 6, 'coverage_score': 100.0}),
+        ('nearby', {'route_actions': 4}),
+        ('too_stale', {'route_actions': 1, 'stale_ephemeral_anchor': True, 'coverage_score': 50.0}),
+        ('create', {'coverage_score': 0, 'container_creation': True, 'unverified_creation': True}),
+        ('live', {'coverage_score': 0, 'current_page': True, 'anchor_history': 'untried'}),
+        limit=3, prefer_current_page=True,
+    )
+    assert choices == ('live', 'nearby', 'create')

@@ -56,6 +56,16 @@ _PLACEHOLDER_LABEL = re.compile(
     r'|(?:暂无|没有|无).{0,6}(?:数据|记录|内容|结果|项目|条目|统计)$', re.I)
 
 
+def effective_route_cost(route_actions: int) -> float:
+    if route_actions <= 0:
+        return 1.0
+    if route_actions <= 3:
+        return 1.0 + route_actions
+    if route_actions <= 5:
+        return 1.0 + 2.0 * route_actions
+    return 1.0 + 4.0 * route_actions
+
+
 def stagnant_clusters(utg, *, window=40, min_transitions=12, dominance=0.5):
     """Count only recent source states belonging to the UTG's target application."""
     app = getattr(utg, 'app', None)
@@ -258,6 +268,11 @@ def _control_name(value):
         r'(?<=[a-z0-9])(?=[A-Z])', ' ', value or '')).casefold().split())
 
 
+def _is_overflow_description(description):
+    return (_control_name(description) in {'more options', 'overflow', 'options', 'menu'}
+            or description.strip() in {'更多选项', '选项', '菜单'})
+
+
 def _resource_name(view):
     return _control_name(_text(view, 'resource_id').rpartition('/')[2])
 
@@ -289,7 +304,8 @@ def _labeled_family_action(state, widget, view, kind, views_by_id):
         return None
     label = ' '.join((widget.text or _resolved_view_label(view, views_by_id)).split())
     normalized = _control_name(label)
-    if not label or normalized in _GENERIC_NAMES or not any(char.isalpha() for char in normalized):
+    overflow = not resource and _is_overflow_description(_text(view, 'content_description'))
+    if not overflow and (normalized in _GENERIC_NAMES or not any(char.isalpha() for char in normalized)):
         return None
     return ('labeled', state.foreground_activity, family, resource, view.get('class'),
             kind, ' '.join(label.split()).casefold())
@@ -341,6 +357,8 @@ def _follow_up(state, widget, view, kind, views_by_id):
     description = _text(view, 'content_description')
     # An editable value can contain previously entered data. Use its hint or resource name.
     label = ' '.join((description if view.get('editable') else widget.text or description).split())
+    if not resource and re.fullmatch(r'\d{1,4}', label):
+        return None
     normalized_label = _control_name(label)
     if normalized_label in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(normalized_label):
         return None
@@ -350,7 +368,9 @@ def _follow_up(state, widget, view, kind, views_by_id):
     if (_is_placeholder_control(name, normalized_label)
             or _is_placeholder_control(name, _control_name(widget.text))):
         return None
-    if normalized_label in _GENERIC_NAMES or not any(char.isalpha() for char in normalized_label):
+    if not resource and _is_overflow_description(description):
+        label = ' '.join(description.split())
+    elif normalized_label in _GENERIC_NAMES or not any(char.isalpha() for char in normalized_label):
         label = ''
     if not resource and not label:
         return None
@@ -659,6 +679,8 @@ def _shortlist_tier(candidate, summary, *, unreached_first=False, prefer_current
         same_cluster_missing and not keep_clickable_in_cluster,
         summary.get('scroll_only', False),
         same_cluster_missing,
+        bool(summary.get('saturated_hub', False)),
+        not bool(summary.get('unvisited_module', False)),
     )
 
 
@@ -714,6 +736,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
     ]
     chosen, reserved = [], None
     creation_slots = []
+    short_routes, short_slots = set(), 0
     if observed:
         creation_pool = [
             item for item in ranked
@@ -741,6 +764,12 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
             if reserved is not None:
                 limit -= 1
         ranked = observed
+        if any(summary.get('route_actions', 0) >= 6 for _, summary in ranked):
+            short = [item for item in healthy if item[1].get('route_actions', 0) <= 4
+                     and item not in creation_slots and item != reserved]
+            short_routes = {candidate.candidate_id for candidate, _ in short}
+            short_slots = min(3, limit, len(short_routes))
+            ranked = [*ranked, *(item for item in short if item not in observed)]
     else:
         if first_entry is None and limit > 1:
             unreached = [item for item in ranked if item[1].get('unreached_navigation')]
@@ -769,10 +798,16 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
                for candidate, summary in chosen if summary.get('anchor', {}).get('resource_id')}
     navigation_count = len(chosen)
     while ranked and len(chosen) < limit:
+        eligible = tuple(i for i, (candidate, _) in enumerate(ranked)
+                         if short_slots and candidate.candidate_id in short_routes)
+        if not eligible:
+            eligible = tuple(i for i, (_, summary) in enumerate(ranked) if not observed or summary['coverage_score'] > 0)
+        if not eligible:
+            break
         preserve_non_navigation = navigation_count >= 2 and any(
-            not is_navigation_function(c.function) for c, _ in ranked)
-        eligible = (i for i, (c, _) in enumerate(ranked)
-                    if not preserve_non_navigation or not is_navigation_function(c.function))
+            not is_navigation_function(ranked[i][0].function) for i in eligible)
+        if preserve_non_navigation:
+            eligible = tuple(i for i in eligible if not is_navigation_function(ranked[i][0].function))
         best = min(eligible, key=lambda i: (
             *_shortlist_tier(ranked[i][0], ranked[i][1], prefer_current_page=prefer_current_page),
             bool(ranked[i][0].navigation_identity)
@@ -788,6 +823,8 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
             -(ranked[i][1].get('untried_destination_actions') or 0),
             i))
         candidate, summary = ranked.pop(best)
+        if short_slots and candidate.candidate_id in short_routes:
+            short_slots -= 1
         chosen.append((candidate, summary))
         clusters.add(candidate.target_cluster_id)
         if candidate.navigation_identity:
