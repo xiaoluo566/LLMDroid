@@ -45,12 +45,14 @@ _DISMISS_ACTION = re.compile(
     r'^(?:(?:cancel|dismiss|close|ignore|decline|defer)\b'
     r'|skip(?:\s*$|(?:\s+(?:or|and|for\s+now|this(?:\s+step)?|onboarding|tutorial|intro|welcome|sign[\s-]?in|log[\s-]?in|setup|account|registration|profile|verification|permission))\b)'
     r'|continue\s+without\b|not\s+now\b|(?:maybe|consider\s+it|remind\s+me)\s+later\b'
+    r'|(?:no[,\s]+thanks|maybe\s+next\s+time|got\s+it)\b'
     r'|i[\'\u2019]?ll\s+think\s+about\s+it\b|stay\s+(?:logged|signed)\s+in\b'
     r'|(?:go|navigate|return|move|back)\s+to\s+previous\b|(?:go|navigate|return|move)\s+back\b'
     r'|navigate\s+up\b'
     r'|(?:exit|leave|quit)\s+(?:onboarding|tutorial|intro|welcome|wizard|setup|guide|walkthrough)\b'
     r'|退出(?:引导|教程|向导|新手引导)'
-    r'|取消|关闭|忽略|拒绝|跳过|稍后再说|暂不|返回上一[级层]?|返回$|转到上一层级)'
+    r'|取消|关闭|忽略|拒绝|跳过|稍后再说|暂不|返回上一[级层]?|返回$|转到上一层级'
+    r'|我会考虑一下|以后再说|下次再说|不[，,]?\s*谢谢|不了)'
     r'|\bconsider\b[^.;]{0,32}\blater\b',
     re.I,
 )
@@ -281,9 +283,14 @@ def _control_name(value):
 _EXTERNAL_RISK_CONTROL = re.compile(
     r'\b(?:backup|create backup|restore backup|import file|share|share app|rate|rate app|'
     r'donate|privacy policy|terms of service|terms and conditions|forgot password|password reset|'
-    r'(?:log ?in|sign ?in|sign ?up)(?: with)? (?:facebook|google)|stand with)\b'
+    r'(?:log ?in|sign ?in|sign ?up)(?: with)? google|stand with|'
+    r'facebook|twitter|instagram|you ?tube|linked ?in|tik ?tok|reddit|telegram|discord|git ?hub|'
+    r'learn more|read more|more info|help center|feedback|contact us|tell a friend|invite friends|'
+    r'refer a friend|import list|export list|export data|import data|open in browser)\b'
     r'|(?:创建备份|恢复备份|导入备份|分享应用|^分享$|给应用评分|应用评分|捐款|捐赠|'
-    r'隐私政策|服务条款|用户协议|忘记密码|重置密码|使用\s*facebook)'
+    r'隐私政策|服务条款|用户协议|忘记密码|重置密码|使用\s*facebook|'
+    r'了解详情|了解更多|查看帮助|帮助与反馈|意见反馈|联系我们|告诉朋友|邀请好友|推荐给朋友|'
+    r'粉丝专页|导入列表|导出列表|导入数据|导出数据|在浏览器中打开|社交网络)'
 )
 _LOCALE_MUTATION_CONTROL = re.compile(
     r'\b(?:pref lang|app lang|app language|ui language|change language|select language|'
@@ -299,11 +306,17 @@ _LOCALE_MUTATION_CONTROL = re.compile(
 )
 _STRUCTURAL_HUB_CONTROL = re.compile(
     r'\b(?:category|categories|cat|folder|folders|project|projects|notebook|settings|setting|'
-    r'preferences|pref|module|modules|tool|tools|configure|customize|account|accounts|security|'
+    r'preferences|module|modules|tool|tools|configure|customize|account|accounts|security|'
     r'network|internet|devices|services|saved|reading lists?|places|nearby|statistics|stats|'
-    r'schedule|library|edits|overview|dashboard)\b'
+    r'schedule|library|edits|overview|dashboard|more|menu|drawer|explore|discover|search|history|'
+    r'bookmarks|favorites)\b'
     r'|^(?:类别|分类|创建类别|创建分类|新建类别|新建分类|设置|通用|应用设置|應用設定|模块|工具|自定义|'
-    r'帐户|账户|安全|网络|因特网|互联网|设备|服务|已保存|阅读清单|地点|附近|统计|计划|记录|编辑|概览|选项)$'
+    r'帐户|账户|安全|网络|因特网|互联网|设备|服务|已保存|阅读清单|地点|附近|统计|计划|记录|编辑|概览|选项|'
+    r'更多|菜单|探索|发现|搜索|历史|收藏|书签)$'
+)
+_LEAF_SETTING_ACTION = re.compile(
+    r'^(?:select|set|confirm|choose|toggle|enable|disable|pick|change)\b'
+    r'|^(?:选择|确认|开启|关闭|切换|设置.+)'
 )
 
 
@@ -325,6 +338,8 @@ def is_structural_hub_control(resource_id: str | None, *labels: str) -> bool:
     if is_external_risk_control(resource_id, *labels):
         return False
     if any(dismiss_action(label, resource_id) for label in ('', *labels) if label is not None):
+        return False
+    if any(_LEAF_SETTING_ACTION.match(_control_name(label)) for label in labels if label):
         return False
     names = ((resource_id or '').rpartition('/')[2], *labels)
     return any(_STRUCTURAL_HUB_CONTROL.search(_control_name(name)) for name in names)

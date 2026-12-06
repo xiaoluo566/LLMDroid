@@ -37,7 +37,10 @@ _TAB_GROUP_TOKENS = {
 _MENU_LAUNCHER = re.compile(
     r'\b(?:fab|menu|overflow|more|drawer|actions|add|create)\b|^(?:更多|更多选项|菜单|新建|添加)$'
 )
-_PROMO_CONTROL = re.compile(r'\b(?:promo(?: action| button| banner| card)?|upsell|upgrade banner|marketing|ad banner)\b')
+_PROMO_CONTROL = re.compile(
+    r'\b(?:promo|upsell|marketing|ad banner|free trial|premium|subscribe|subscription|upgrade|'
+    r'sign in|log in|create account)\b|免费试用|高级功能|高级版|升级|订阅|会员|登录|注册|加入'
+)
 
 
 @dataclass(frozen=True)
@@ -93,10 +96,12 @@ class SubtreeFrontierSession:
     seen_state_signatures: set[str] = field(default_factory=set)
     pending_rescan: bool = False
     dynamic_rescans: int = 0
+    tried_backtrack_dismiss_ids: frozenset[str] = frozenset()
+    external_recoveries: int = 0
 
 
 def _heuristic_key(action):
-    return (action.external_risk, _CATEGORY_RANK[action.category], action.low_value_promo,
+    return (action.external_risk, action.low_value_promo, _CATEGORY_RANK[action.category],
             not action.structural_priority if action.category in {'click', 'toggle'} else False,
             not action.is_new, not bool(action.resource_id),
             action.resource_id, action.label.casefold(), action.widget_id)
@@ -118,8 +123,15 @@ def _frontier_action(action, widget, identity, category, prior_widget_ids, prior
         and not overflow and is_structural_hub_control(action.resource_id, action.label, widget.text),
         # A search TEXT action enters a query. It does not activate the named control.
         external_risk=category != 'search' and is_external_risk_control(action.resource_id, action.label, widget.text),
-        low_value_promo=bool(_PROMO_CONTROL.search(_control_name((action.resource_id or '').rpartition('/')[2]))),
+        low_value_promo=any(_PROMO_CONTROL.search(_control_name(name))
+                            for name in ((action.resource_id or '').rpartition('/')[2], action.label)),
     )
+
+
+def is_frontier_dismiss(widget):
+    return (not widget.input_occluded and widget.supports(ActionKind.CLICK)
+            and not is_external_risk_control(widget.resource_id, widget.text)
+            and dismiss_action(widget.text, widget.resource_id))
 
 
 def _live_click_options(state, page, attempted, views_by_id, excluded_widgets):
@@ -367,6 +379,10 @@ def is_frontier_action_live(state, page, utg, attempted_identities, action, *, a
     if kind == ActionKind.ENTER:
         return any(widget.widget_id == action.widget_id and widget.focused and widget.supports(kind)
                    for widget in page.widgets)
+    if kind == ActionKind.CLICK and action.category == 'back':
+        return any(widget.widget_id == action.widget_id
+                   and (widget.resource_id, widget.text) == (action.resource_id, action.label)
+                   and is_frontier_dismiss(widget) for widget in page.widgets)
     if kind in {ActionKind.CLICK, ActionKind.LONG_PRESS} and action.widget_id in _form_submit_widget_ids(page):
         return False
     if kind == ActionKind.CLICK:
@@ -485,7 +501,7 @@ def _planner_action_summary(action, seen_resources):
 class FrontierPlanner:
     """Optionally reorder a bounded set of safe candidates using one model call."""
 
-    def __init__(self, backend, timeout_seconds=12.0):
+    def __init__(self, backend, timeout_seconds=8.0):
         if not isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError('Frontier planner timeout must be finite and positive')
         self.backend = backend

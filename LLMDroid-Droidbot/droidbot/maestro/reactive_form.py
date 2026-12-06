@@ -6,6 +6,7 @@ from typing import Optional, Tuple
 from .creation_workflow import _SUBMIT as _CREATION_SUBMIT
 from .creation_workflow import _is_safe_submit, _normalize_words, matches_confirmed_entry
 from .goal_oracle import GoalAssessment
+from .guidance_evidence import _control_name
 from .schemas import ActionKind, GoalStatus, WidgetSnapshot
 
 
@@ -13,6 +14,15 @@ MAX_FORM_INPUTS = 4
 
 _SEARCH_INPUT = re.compile(r'\b(?:search|find|filter|query)\b|搜索|查找|筛选', re.I)
 _SUBMIT = _CREATION_SUBMIT | {'next', 'continue', 'accept', 'check', '下一步', '继续'}
+_INPUT_TYPES = {'input', 'editable'}
+_AUTH_CREDENTIAL = re.compile(
+    r'\b(?:password|passcode|captcha|verification code|enter (?:your )?pin|pin code)\b'
+    r'|^pin(?: (?:input|field|entry|number))*$|密码|验证码'
+)
+_AUTH_ACTION = re.compile(
+    r'\b(?:log ?in|sign ?in|sign ?up|register|create account|forgot password)\b'
+    r'|^(?:登录|注册|加入|登录 加入.*)$'
+)
 
 
 def _resource_tail(widget):
@@ -32,7 +42,22 @@ def _is_submit_control(widget):
 
 
 def _find(page, widget):
-    return next((item for item in page.widgets if item.widget_id == widget.widget_id), None)
+    current = next((item for item in page.widgets if item.widget_id == widget.widget_id), None)
+    if current is not None:
+        return current
+    matches = _editable_bounds_matches(page, widget)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _editable_bounds_matches(page, widget):
+    if widget.widget_type not in _INPUT_TYPES or widget.resource_id is not None or widget.bounds is None:
+        return []
+    return [item for item in page.widgets if item.widget_type in _INPUT_TYPES
+            and item.resource_id is None and item.bounds == widget.bounds]
+
+
+def _has_auth_signal(widget, pattern):
+    return any(pattern.search(_control_name(value)) for value in (widget.text, _resource_tail(widget)) if value)
 
 
 def _observed_latest(state, page, evidence):
@@ -75,7 +100,7 @@ def detect_reactive_form(before, page):
     before_ids = {widget.widget_id for widget in before.widgets}
     fields = [
         widget for widget in page.widgets
-        if widget.widget_type in {'input', 'editable'}
+        if widget.widget_type in _INPUT_TYPES
         and widget.supports(ActionKind.TEXT)
         and not widget.input_occluded
         and not _is_search_input(widget)
@@ -83,6 +108,11 @@ def detect_reactive_form(before, page):
     ]
     submits = [widget for widget in page.widgets if _is_submit_control(widget)]
     if not fields or len(submits) != 1:
+        return None
+    if (_has_auth_signal(submits[0], _AUTH_ACTION)
+            or any(_has_auth_signal(widget, _AUTH_CREDENTIAL)
+                   or (widget.widget_type == 'label' and _has_auth_signal(widget, _AUTH_ACTION))
+                   for widget in page.widgets)):
         return None
     return ReactiveForm(tuple(fields[:MAX_FORM_INPUTS]), submits[0])
 
@@ -185,7 +215,8 @@ def assess_reactive_form(progress, state, page, evidence):
     action = state.last_action
     submit_step = f'click:{progress.form.submit.widget_id}'
     confirmed_texts = {value.strip() for _, value in progress.confirmed_values if value and value.strip()}
-    form_closed = not any(_find(page, field) is not None for field in progress.form.fields)
+    form_closed = not any(_find(page, field) is not None or _editable_bounds_matches(page, field)
+                          for field in progress.form.fields)
     value_visible = any(
         widget.widget_type in {'label', 'button', 'clickable'} and not widget.input_occluded
         and any(matches_confirmed_entry(widget.text, expected) for expected in confirmed_texts)

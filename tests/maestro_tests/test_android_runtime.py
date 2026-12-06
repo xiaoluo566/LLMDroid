@@ -268,7 +268,7 @@ class AndroidRuntimeTest(unittest.TestCase):
             execution, = [row for row in trace if row['event'] == 'execution_record']
             self.assertEqual(execution['record']['execution_status'], 'EXECUTION_UNKNOWN')
             self.assertIs(execution['uncertain_write'], False)
-            self.assertEqual(device.get_current_state.call_count, 2)
+            self.assertEqual(device.get_current_state.call_count, 3)
             self.assertFalse(runtime.uncertain_write)
             finished, = [row for row in trace if row['event'] == 'goal_finished']
             self.assertEqual(finished['status'], 'UNKNOWN')
@@ -296,7 +296,7 @@ class AndroidRuntimeTest(unittest.TestCase):
                 self.assertTrue(runtime.uncertain_write)
                 recapture_counts[kind] = device.get_current_state.call_count
 
-        self.assertEqual(recapture_counts, {ActionKind.TEXT: 2, ActionKind.CLICK: 2})
+        self.assertEqual(recapture_counts, {ActionKind.TEXT: 3, ActionKind.CLICK: 3})
 
     def pending_compact_action(self, folder, before, action_id, kind, function, value=None):
         runtime = AndroidRuntime(SimpleNamespace(output_dir=folder, package_name='example.app'),

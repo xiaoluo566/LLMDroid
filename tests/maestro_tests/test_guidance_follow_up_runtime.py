@@ -639,7 +639,7 @@ class TestGuidanceFollowUp:
         execution = self.records('execution_record')[-1]
         assert execution['record']['execution_status'] == 'EXECUTION_UNKNOWN'
         assert execution['uncertain_write'] is False
-        assert device.get_current_state.call_count == 2
+        assert device.get_current_state.call_count == 3
         completed, = self.records('follow_up_finished')
         assert (completed['status'], completed['reason']) == (
             'UNKNOWN', 'Post-action UI observation unavailable after read-only action',

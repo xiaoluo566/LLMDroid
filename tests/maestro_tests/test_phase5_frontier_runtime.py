@@ -251,7 +251,7 @@ def test_missing_read_only_post_state_does_not_mark_uncertain_write(case, monkey
     ))
 
     assert not runtime.uncertain_write
-    assert device.get_current_state.call_count == 2
+    assert device.get_current_state.call_count == 3
     assert runtime.prepare(current) is None
     assert case.records('follow_up_finished')[-1]['status'] == 'UNKNOWN'
 

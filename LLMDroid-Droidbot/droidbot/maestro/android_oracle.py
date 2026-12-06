@@ -52,6 +52,7 @@ class AndroidRule:
     before_widgets_digest: Optional[str]
     expected_text: Optional[str]
     swipe_baseline: Optional[_SwipeBaseline] = None
+    target_bounds: Optional[_Bounds] = None
 
 
 def _inside_target(bounds, target):
@@ -144,6 +145,7 @@ def propose_rule(action: ActionProposal, goal_state: GoalState,
         _widget_signature(before_snapshot) if kind == 'ui_change' else None,
         expected,
         _swipe_baseline(action, before_snapshot),
+        target_bounds=target.bounds if kind == 'text_equals' and target is not None else None,
     )
 
 
@@ -151,7 +153,13 @@ def _find_editable(rule, page):
     try:
         widget = page.find_widget(rule.widget_id)
     except KeyError:
-        return None
+        if rule.resource_id is not None or rule.target_bounds is None:
+            return None
+        matches = [item for item in page.widgets if item.widget_type in _INPUT_TYPES
+                   and item.resource_id is None and item.bounds == rule.target_bounds]
+        if len(matches) != 1:
+            return None
+        widget = matches[0]
     if widget.widget_type not in _INPUT_TYPES or widget.resource_id != rule.resource_id:
         return None
     return widget
