@@ -10,6 +10,7 @@ from .decision_backend import ModelRequest, ModelResponse
 from .goal_selection import is_navigation_function
 from .guidance_evidence import (
     FollowUpAction, _control_name, _destination_actions, _family_action, _follow_up, _furniture,
+    _is_overflow_description,
     _labeled_family_action, _resource_name, _text_origin, _unique_family_action,
     dismiss_action, is_external_risk_control, is_structural_hub_control,
 )
@@ -23,6 +24,7 @@ MAX_SIBLINGS_BY_DEPTH = (10, 4, 2)
 MAX_SUBTREE_ACTIONS = 20
 MAX_BACKTRACKS = 8
 MAX_SCROLLS_PER_FRAME = 2
+MAX_DYNAMIC_RESCANS = 3
 STALL_BREAKER_LIMIT = 3
 MAX_EXEMPLARS_PER_LIST_FAMILY = 2
 
@@ -35,6 +37,7 @@ _TAB_GROUP_TOKENS = {
 _MENU_LAUNCHER = re.compile(
     r'\b(?:fab|menu|overflow|more|drawer|actions|add|create)\b|^(?:更多|更多选项|菜单|新建|添加)$'
 )
+_PROMO_CONTROL = re.compile(r'\b(?:promo(?: action| button| banner| card)?|upsell|upgrade banner|marketing|ad banner)\b')
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ class FrontierAction:
     category: str
     structural_priority: bool = False
     external_risk: bool = False
+    low_value_promo: bool = False
 
 
 def is_menu_launcher_control(action: FrontierAction) -> bool:
@@ -88,10 +92,11 @@ class SubtreeFrontierSession:
     suspended_for_form: bool = False
     seen_state_signatures: set[str] = field(default_factory=set)
     pending_rescan: bool = False
+    dynamic_rescans: int = 0
 
 
 def _heuristic_key(action):
-    return (action.external_risk, _CATEGORY_RANK[action.category],
+    return (action.external_risk, _CATEGORY_RANK[action.category], action.low_value_promo,
             not action.structural_priority if action.category in {'click', 'toggle'} else False,
             not action.is_new, not bool(action.resource_id),
             action.resource_id, action.label.casefold(), action.widget_id)
@@ -101,16 +106,19 @@ def rank_frontier_actions_heuristic(actions):
     return tuple(sorted(actions, key=_heuristic_key))
 
 
-def _frontier_action(action, widget, identity, category, prior_widget_ids, prior_resource_ids):
+def _frontier_action(action, widget, identity, category, prior_widget_ids, prior_resource_ids, *, view=None):
+    overflow = (view is not None and not action.resource_id and not _text(view, 'text')
+                and _is_overflow_description(_text(view, 'content_description')))
     return FrontierAction(
         action.kind, action.widget_id, action.resource_id, action.label, identity,
         action.widget_id not in prior_widget_ids
         and (not action.resource_id or action.resource_id not in prior_resource_ids),
         widget.checkable, category,
         structural_priority=category in {'click', 'toggle', 'transit'}
-        and is_structural_hub_control(action.resource_id, action.label, widget.text),
+        and not overflow and is_structural_hub_control(action.resource_id, action.label, widget.text),
         # A search TEXT action enters a query. It does not activate the named control.
         external_risk=category != 'search' and is_external_risk_control(action.resource_id, action.label, widget.text),
+        low_value_promo=bool(_PROMO_CONTROL.search(_control_name((action.resource_id or '').rpartition('/')[2]))),
     )
 
 
@@ -155,7 +163,7 @@ def _click_options(state, page, utg, attempted, views_by_id, form_submits):
             if exemplars[family] >= MAX_EXEMPLARS_PER_LIST_FAMILY:
                 continue
             exemplars[family] += 1
-        yield action, widget, identity
+        yield action, widget, identity, view
 
 
 def _edge_has_click(edge_data, event_key, view):
@@ -219,7 +227,7 @@ def _transit_options(state, page, utg, attempted, views_by_id, excluded_widgets,
                and _transit_destination_has_work(dst, attempted, searched, exhausted_hubs)
                for dst, edge in destinations):
             candidates.append(_frontier_action(
-                action, widget, identity, 'transit', prior_widget_ids, prior_resource_ids))
+                action, widget, identity, 'transit', prior_widget_ids, prior_resource_ids, view=view))
     candidates.sort(key=lambda action: (not action.is_new, action.resource_id, action.label.casefold(),
                                         action.widget_id))
     return candidates[:2]
@@ -326,8 +334,8 @@ def discover_frontier_actions(state, page, utg, attempted_identities, *,
     form_submits = _form_submit_widget_ids(page)
     actions = [
         _frontier_action(action, widget, identity, 'toggle' if widget.checkable else 'click',
-                         prior_widget_ids, prior_resource_ids)
-        for action, widget, identity in _click_options(
+                         prior_widget_ids, prior_resource_ids, view=view)
+        for action, widget, identity, view in _click_options(
             state, page, utg, attempted_identities, views_by_id, form_submits)
     ]
     if allow_transit and sum(not action.external_risk and not is_navigation_function(action.label)

@@ -34,6 +34,13 @@ _PICKER_ITEM = re.compile(
 )
 _GENERIC_NAMES = {'', 'button', 'control', 'content', 'item', 'label', 'input', 'field', 'text'}
 _CONTAINER_SUFFIXES = {'container', 'layout', 'view', 'wrapper', 'scrim', 'backdrop', 'scroll', 'header'}
+_PROGRESS_INDICATOR = re.compile(
+    r'(?:progress indicator|progress bar|loading indicator|loading spinner|loading bar|indeterminate progress)'
+)
+_RELATIVE_TIMESTAMP = re.compile(
+    r'[-–—•·\s]*\d+\s*(?:秒|分钟|小时|天|周|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?)'
+    r'\s*(?:前|后|ago)?', re.I,
+)
 _DISMISS_ACTION = re.compile(
     r'^(?:(?:cancel|dismiss|close|ignore|decline|defer)\b'
     r'|skip(?:\s*$|(?:\s+(?:or|and|for\s+now|this(?:\s+step)?|onboarding|tutorial|intro|welcome|sign[\s-]?in|log[\s-]?in|setup|account|registration|profile|verification|permission))\b)'
@@ -41,6 +48,8 @@ _DISMISS_ACTION = re.compile(
     r'|i[\'\u2019]?ll\s+think\s+about\s+it\b|stay\s+(?:logged|signed)\s+in\b'
     r'|(?:go|navigate|return|move|back)\s+to\s+previous\b|(?:go|navigate|return|move)\s+back\b'
     r'|navigate\s+up\b'
+    r'|(?:exit|leave|quit)\s+(?:onboarding|tutorial|intro|welcome|wizard|setup|guide|walkthrough)\b'
+    r'|退出(?:引导|教程|向导|新手引导)'
     r'|取消|关闭|忽略|拒绝|跳过|稍后再说|暂不|返回上一[级层]?|返回$|转到上一层级)'
     r'|\bconsider\b[^.;]{0,32}\blater\b',
     re.I,
@@ -280,14 +289,21 @@ _LOCALE_MUTATION_CONTROL = re.compile(
     r'\b(?:pref lang|app lang|app language|ui language|change language|select language|'
     r'language pref|language settings|display language|locale)\b'
     r'|^(?:language|language default|语言|语言 默认|应用语言|切换语言)$'
+    r'|\b(?:pref calendar|calendar system|calendar type|date system|hijri|persian|hebrew|'
+    r'islamic|buddhist|ethiopian|coptic|umm al qura|solar hijri)\b'
+    r'|^(?:日历 系统默认|日历类型|历法|历法设置|切换历法)$'
+    r'|(?:گاه[\u200c\s]?شماری|هجری|التقويم|לוח שנה)'
     r'|(?<!\w)(?:afrikaans|deutsch|español|espanol|français|francais|italiano|'
     r'português|portugues|русский|العربية|한국어|日本語|हिन्दी|polski|türkçe|'
     r'nederlands|svenska|česky|українська|bahasa|tiếng việt|indonesian|català|euskara|galego)(?!\w)'
 )
 _STRUCTURAL_HUB_CONTROL = re.compile(
     r'\b(?:category|categories|cat|folder|folders|project|projects|notebook|settings|setting|'
-    r'preferences|pref|module|modules|tool|tools|configure|customize)\b'
-    r'|^(?:类别|分类|创建类别|创建分类|新建类别|新建分类|设置|通用|应用设置|應用設定|模块|工具|自定义)$'
+    r'preferences|pref|module|modules|tool|tools|configure|customize|account|accounts|security|'
+    r'network|internet|devices|services|saved|reading lists?|places|nearby|statistics|stats|'
+    r'schedule|library|edits|overview|dashboard)\b'
+    r'|^(?:类别|分类|创建类别|创建分类|新建类别|新建分类|设置|通用|应用设置|應用設定|模块|工具|自定义|'
+    r'帐户|账户|安全|网络|因特网|互联网|设备|服务|已保存|阅读清单|地点|附近|统计|计划|记录|编辑|概览|选项)$'
 )
 
 
@@ -397,13 +413,17 @@ def _follow_up(state, widget, view, kind, views_by_id):
     if not resource and view.get('package') not in (None, '', app_package):
         return None
     name = _resource_name(view)
+    if (_PROGRESS_INDICATOR.fullmatch(name)
+            or name.endswith(('progress indicator', 'progress bar', 'loading indicator', 'loading spinner'))
+            or 'progressbar' in _text(view, 'class').casefold()):
+        return None
     if (name in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(name) or _furniture(view)
             or any(_furniture(views_by_id[parent]) for parent in _ancestor_ids(view, views_by_id))):
         return None
     description = _text(view, 'content_description')
     # An editable value can contain previously entered data. Use its hint or resource name.
     label = ' '.join((description if view.get('editable') else widget.text or description).split())
-    if not resource and re.fullmatch(r'\d{1,4}', label):
+    if not resource and (re.fullmatch(r'\d{1,4}', label) or _RELATIVE_TIMESTAMP.fullmatch(label)):
         return None
     normalized_label = _control_name(label)
     if normalized_label in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(normalized_label):
@@ -761,6 +781,35 @@ def _live_untried_candidate(ranked, existing):
     ))
 
 
+def _discovery_backfill(healthy, occupied, clusters):
+    available = [
+        (candidate, summary) for candidate, summary in healthy
+        if candidate.candidate_id not in occupied
+        and not any(summary.get(flag) for flag in ('external_risk', 'scroll_only', 'goal_verified'))
+        and _has_discovery_evidence(candidate, summary)
+    ]
+    return sorted(available, key=lambda item: (
+        not item[1].get('first_entry'),
+        not item[1].get('unreached_navigation'),
+        not item[1].get('structural_hub'),
+        not item[1].get('unvisited_module'),
+        item[0].target_cluster_id in clusters,
+        item[1].get('route_actions', 0),
+        item[1].get('source_rank', 0),
+    ))
+
+
+def _has_discovery_evidence(candidate, summary):
+    if summary.get('structural_hub') and summary.get('exploration_priority', 5) <= 1:
+        return True
+    if not (summary.get('first_entry') or summary.get('unreached_navigation')):
+        return False
+    # Legacy identity hints can keep the original reserved slot. Backfill only
+    # expands navigation with the native view fingerprint supplied by the bridge.
+    identity = candidate.navigation_identity
+    return identity is None or stable_navigation_identity(identity) != identity
+
+
 def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer_current_page=False):
     ranked = [(c, summaries[c.candidate_id]) for c in candidates]
     healthy = [
@@ -781,12 +830,14 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
     ]
     chosen, reserved = [], None
     creation_slots = []
-    short_routes, short_slots = set(), 0
+    short_routes, short_slots = {}, 0
+    short_groups = Counter()
     if observed:
         creation_pool = [
             item for item in ranked
             if item not in observed and (
-                item[1].get('unverified_creation') or item[1].get('open_form_submit')
+                item[1].get('container_creation') or item[1].get('open_form_submit')
+                or (item[1].get('unverified_creation') and item[1].get('exploration_priority', 5) <= 2)
             )
         ]
         creation_budget = min(2, max(0, limit - 2), len(creation_pool))
@@ -808,7 +859,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
                 reserved = _comparison_candidate(ranked, (*observed, *creation_slots))
             if reserved is not None:
                 limit -= 1
-        ranked = observed
+        ranked = list(observed)
         if prefer_current_page or any(summary.get('route_actions', 0) >= 6 for _, summary in observed):
             route_limit = 2 if prefer_current_page else 4
             short = [
@@ -824,7 +875,10 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
                              and summary.get('anchor_history') == 'observed_transition'
                              and summary['coverage_score'] == 0)
                 ]
-            short_routes = {candidate.candidate_id for candidate, _ in short}
+            short_routes = {
+                candidate.candidate_id: (candidate.target_cluster_id, summary.get('anchor', {}).get('resource_id'))
+                for candidate, summary in short
+            }
             short_slots = min(3, limit, len(short_routes))
             ranked = [*ranked, *(item for item in short if item not in observed)]
     else:
@@ -857,6 +911,10 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
     while ranked and len(chosen) < limit:
         eligible = tuple(i for i, (candidate, _) in enumerate(ranked)
                          if short_slots and candidate.candidate_id in short_routes)
+        if eligible and not prefer_current_page:
+            diverse = tuple(i for i in eligible
+                            if short_groups[short_routes[ranked[i][0].candidate_id]] < 2)
+            eligible = diverse or eligible
         if not eligible:
             eligible = tuple(i for i, (_, summary) in enumerate(ranked) if not observed or summary['coverage_score'] > 0)
         if not eligible:
@@ -883,6 +941,7 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
         candidate, summary = ranked.pop(best)
         if short_slots and candidate.candidate_id in short_routes:
             short_slots -= 1
+            short_groups[short_routes[candidate.candidate_id]] += 1
         chosen.append((candidate, summary))
         clusters.add(candidate.target_cluster_id)
         if candidate.navigation_identity:
@@ -890,6 +949,11 @@ def guidance_shortlist(candidates, summaries, limit=5, *, stagnant=False, prefer
         if resource := summary.get('anchor', {}).get('resource_id'):
             anchors.add((candidate.target_cluster_id, resource))
         navigation_count += is_navigation_function(candidate.function)
+    if observed and len(chosen) < limit:
+        occupied = {candidate.candidate_id for candidate, _ in (*chosen, *creation_slots)}
+        if reserved is not None:
+            occupied.add(reserved[0].candidate_id)
+        chosen.extend(_discovery_backfill(healthy, occupied, clusters)[:limit - len(chosen)])
     live_unreached_reserved = bool(
         reserved is not None and stagnant
         and (not observed or reserved[1].get('current_page', False))

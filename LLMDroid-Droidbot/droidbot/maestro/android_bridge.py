@@ -313,7 +313,9 @@ def _visible_rows(state, *, live=False):
             continue
         label = _text(view, "text")
         if not view.get("editable"):
-            label = label or _text(view, "content_description") or _descendant_label(view, views_by_id)
+            label = label or _text(view, "content_description")
+            if not label and (view.get("clickable") or view.get("checkable") or view.get("long_clickable")):
+                label = _descendant_label(view, views_by_id)
         bounds = _observed_bounds(view, dimensions)
         safe = view.get("enabled") and bounds is not None
         kind = _widget_kind(view) if safe else "label"

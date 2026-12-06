@@ -28,9 +28,19 @@ _SUBMIT = frozenset({
     '新建', '登录', '注册', '开始', '运行', '扫描', '发送',
 })
 _SUBMIT_PREFIXES = (
-    '保存', '创建', '新建', '添加', '提交', '确认', '应用', '登录', '注册', '开始', '运行', '扫描',
-    '查找开放', '找到开放', 'save ', 'create ', 'add ', 'submit ', 'apply ', 'confirm ',
+    '保存', '创建', '新建', '提交', '确认', '应用', '登录', '注册', '开始', '运行', '扫描',
+    '查找开放', '找到开放', 'save ', 'create ', 'submit ', 'apply ', 'confirm ',
     'sign in', 'log in', 'sign up', 'find open',
+)
+_NON_SUBMIT_RESOURCE_TOKENS = frozenset({
+    'order', 'sort', 'position', 'placement', 'description', 'reminder', 'attachment',
+    'picker', 'spinner', 'dropdown', 'promo', 'banner', 'upsell',
+})
+_NON_SUBMIT_PHRASES = (
+    '添加到底部', '添加到顶部', '添加到末尾', '添加到开头',
+    'add to bottom', 'add to top', 'add to end', 'add to start',
+    '开始时间', '开始日期', 'start time', 'start date',
+    '保存到', 'save to', 'save as',
 )
 _CANCEL = {'cancel', '取消', 'navigate up', 'back', '转到上一层级', '返回'}
 _NEGATIVE = {
@@ -58,6 +68,8 @@ def _is_safe_submit(widget, *, submit_tokens=_SUBMIT):
     tail = _normalize_words((widget.resource_id or '').partition(':id/')[2])
     label_tokens, tail_tokens = set(label.split()), set(tail.split())
     if label in _NEGATIVE or (label_tokens | tail_tokens) & _NEGATIVE:
+        return False
+    if tail_tokens & _NON_SUBMIT_RESOURCE_TOKENS or label.startswith(_NON_SUBMIT_PHRASES):
         return False
     return (label in submit_tokens or bool(tail_tokens & submit_tokens)
             or bool(label_tokens & submit_tokens) or label.startswith(_SUBMIT_PREFIXES))
@@ -144,8 +156,30 @@ class CreationProgress:
     value: str | None = None
 
 
+def _dedupe_nested_titles(titles):
+    if len(titles) < 2:
+        return titles
+    label = _label(titles[0])
+    if any(widget.bounds is None or _label(widget) != label for widget in titles):
+        return titles
+
+    def area(widget):
+        left, top, right, bottom = widget.bounds
+        return (right - left) * (bottom - top)
+
+    # The later widget is deeper in the tree when a wrapper and its title share bounds.
+    inner = min(reversed(titles), key=area)
+    left, top, right, bottom = inner.bounds
+    if all(outer_left <= left and outer_top <= top and right <= outer_right and bottom <= outer_bottom
+           for outer_left, outer_top, outer_right, outer_bottom in (widget.bounds for widget in titles)):
+        return [inner]
+    return titles
+
+
 def _creation_form(entity, page):
-    titles = [w for w in page.widgets if w.widget_type == 'label' and creation_entity(w.text) == entity]
+    titles = _dedupe_nested_titles([
+        w for w in page.widgets if w.widget_type == 'label' and creation_entity(w.text) == entity
+    ])
     fields = [w for w in page.widgets if w.widget_type in {'input', 'editable'}
               and w.supports(ActionKind.TEXT) and not w.input_occluded and not _is_search_field(w)]
     buttons = [w for w in page.widgets if w.widget_type in {'button', 'clickable'} and
