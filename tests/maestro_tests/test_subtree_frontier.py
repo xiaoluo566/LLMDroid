@@ -182,7 +182,7 @@ def test_frontier_planner_spends_one_call_and_keeps_unmentioned_actions(planner_
     assert ordered == (actions[5], actions[1], *(a for a in actions if a not in (actions[5], actions[1])))
     assert remaining == budget.consume_model_call()
     request, = backend.requests
-    assert (request.role, request.request_id, request.timeout_seconds) == ('planner_frontier', 'request', 8.0)
+    assert (request.role, request.request_id, request.timeout_seconds) == ('planner_frontier', 'request', 15.0)
     assert len(request.payload['actions']) == 16
     assert request.payload['actions'][0] == {
         'widget_id': 'w00', 'category': 'click', 'label': 'Entry 00',

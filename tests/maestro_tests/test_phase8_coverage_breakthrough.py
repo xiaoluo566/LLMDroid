@@ -431,7 +431,7 @@ def test_frontier_demotes_paid_and_account_controls_by_label_or_resource(case, r
 def test_frontier_limits_and_planner_timeout():
     assert subtree_frontier.MAX_SIBLINGS_BY_DEPTH == (10, 4, 2)
     assert subtree_frontier.MAX_SUBTREE_ACTIONS == 20
-    assert subtree_frontier.FrontierPlanner(Mock()).timeout_seconds == 8.0
+    assert subtree_frontier.FrontierPlanner(Mock()).timeout_seconds == 15.0
     assert subtree_frontier.FrontierPlanner(Mock(), timeout_seconds=2.0).timeout_seconds == 2.0
 
 

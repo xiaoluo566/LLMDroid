@@ -98,6 +98,7 @@ class SubtreeFrontierSession:
     dynamic_rescans: int = 0
     tried_backtrack_dismiss_ids: frozenset[str] = frozenset()
     external_recoveries: int = 0
+    backtrack_steps: int = 0
 
 
 def _heuristic_key(action):
@@ -501,13 +502,15 @@ def _planner_action_summary(action, seen_resources):
 class FrontierPlanner:
     """Optionally reorder a bounded set of safe candidates using one model call."""
 
-    def __init__(self, backend, timeout_seconds=8.0):
+    def __init__(self, backend, timeout_seconds=15.0):
         if not isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError('Frontier planner timeout must be finite and positive')
         self.backend = backend
         self.timeout_seconds = timeout_seconds
+        self.last_call_failed = False
 
     def plan_hub(self, run_id, goal_id, page, actions, budget, request_id, seen_activities, seen_resources):
+        self.last_call_failed = False
         ranked = rank_frontier_actions_heuristic(actions)
         if not ranked or budget.model_calls_left <= 0 or self.backend is None:
             return ranked, budget
@@ -529,6 +532,7 @@ class FrontierPlanner:
         try:
             response = self.backend.complete(request)
         except Exception:
+            self.last_call_failed = True
             return ranked, remaining
         if not isinstance(response, ModelResponse) or response.request_id != request_id:
             return ranked, remaining
