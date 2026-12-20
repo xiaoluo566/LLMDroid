@@ -18,9 +18,13 @@ from .schemas import ActionKind
 
 
 _FOLLOW_UP_LIMIT = 3
-_FURNITURE_GROUPS = {
+_NAVIGATION_FURNITURE = {
     'bottom bar', 'bottom navigation', 'bottom navigation view', 'navigation bar',
-    'tab bar', 'tab layout', 'tab strip', 'date picker', 'calendar view', 'picker container',
+    'tab bar', 'tab layout', 'tab strip',
+}
+_TAB_CONTAINERS = _NAVIGATION_FURNITURE | {'segmented control', 'segments layout', 'nav tab'}
+_FURNITURE_GROUPS = _NAVIGATION_FURNITURE | {
+    'date picker', 'calendar view', 'picker container',
     'day picker view', 'month view', 'year picker view',
 }
 _FURNITURE_CONTROLS = {
@@ -32,6 +36,13 @@ _PICKER_ITEM = re.compile(
     r'(?:(?:start|end|next|prev|previous|current) )?(?:year|month|day)'
     r'(?: (?:button|text|header|label|field))?$'
 )
+_BACK_NAV_CONTROL = re.compile(
+    r'(?:.+\s+)?(?:'
+    r'(?:toolbar|header|title|nav|navigation|top|left|action|appbar|bar|img|iv|ic|icon|btn|button)'
+    r'\s+(?:back|up|return)(?:\s+(?:iv|img|ic|icon|btn|button|arrow|view))?'
+    r'|(?:back|navigate\s+up|go\s+back|return)\s+(?:iv|img|ic|icon|btn|button|arrow|view))'
+)
+_BACK_NAV_EXCEPTIONS = ('backup', 'back up', 'feedback', 'background', 'playback', 'callback')
 _GENERIC_NAMES = {'', 'button', 'control', 'content', 'item', 'label', 'input', 'field', 'text'}
 _CONTAINER_SUFFIXES = {'container', 'layout', 'view', 'wrapper', 'scrim', 'backdrop', 'scroll', 'header'}
 _PROGRESS_INDICATOR = re.compile(
@@ -227,25 +238,68 @@ def _anchor_events(candidate, source):
 
 
 def _navigation_anchor(state, event):
-    """Identify unique app-owned navigation controls using the native widget fingerprint."""
+    """Identify app-owned navigation controls by unique resource or composite tab."""
     view = getattr(event, 'view', None)
     if not isinstance(view, dict) or _native_kind(event) != ActionKind.CLICK:
         return None
     package = _package_name(state)
-    resource, _, name = (view.get('resource_id') or '').partition(':id/')
-    if not (package and resource == package and name and view.get('visible')
+    if not (package and view.get('visible')
             and view.get('enabled') and view.get('view_str') and view.get('class')):
         return None
     if view.get('package') not in (None, '', package) or any(
             view.get(flag) for flag in ('editable', 'password', 'is_password')):
         return None
-    signature = tuple(view.get(key) for key in ('view_str', 'class', 'text', 'content_description'))
-    matches = [row for row in state.views if row.get('resource_id') == view['resource_id']
-               and row.get('visible')]
-    if len(matches) != 1 or tuple(matches[0].get(key) for key in (
-            'view_str', 'class', 'text', 'content_description')) != signature:
+    resource_id = view.get('resource_id')
+    if resource_id:
+        resource, _, name = resource_id.partition(':id/')
+        if resource != package or not name:
+            return None
+        matches = [row for row in state.views if row.get('resource_id') == resource_id
+                   and row.get('visible')]
+        if len(matches) <= 1:
+            keys = ('view_str', 'class', 'text', 'content_description')
+            signature = tuple(view.get(key) for key in keys)
+            if matches and tuple(matches[0].get(key) for key in keys) == signature:
+                return state.foreground_activity, resource_id, signature
+            return None
+    return _tab_navigation_anchor(state, view, package)
+
+
+def _nearest_tab_container(view, views_by_id):
+    # The ancestor set bounds traversal even when a malformed hierarchy cycles.
+    ancestors = _ancestor_ids(view, views_by_id)
+    parent_id = view.get('parent')
+    for _ in range(len(ancestors)):
+        parent = views_by_id[parent_id]
+        for name in (_resource_name(parent), _control_name(_text(parent, 'class').rpartition('.')[2])):
+            if name in _TAB_CONTAINERS:
+                return parent_id, name.replace(' ', '_')
+        parent_id = parent.get('parent')
+    return None
+
+
+def _tab_signature(view, views_by_id):
+    label = ' '.join(_resolved_view_label(view, views_by_id).split())
+    return view.get('view_str'), view.get('class'), label, view.get('content_description')
+
+
+def _tab_navigation_anchor(state, view, package):
+    views_by_id = {row['temp_id']: row for row in state.views if type(row.get('temp_id')) is int}
+    container = _nearest_tab_container(view, views_by_id)
+    if container is None:
         return None
-    return state.foreground_activity, view['resource_id'], signature
+    container_id, token = container
+    signature = _tab_signature(view, views_by_id)
+    label = signature[2]
+    if (_control_name(label) in _GENERIC_NAMES or not any(char.isalpha() for char in label)
+            or dismiss_action(label, view.get('resource_id'))):
+        return None
+    peers = [_tab_signature(row, views_by_id)
+             for row in state.views if row.get('visible') and row.get('clickable')
+             and container_id in _ancestor_ids(row, views_by_id)]
+    if [peer for peer in peers if peer[2].casefold() == label.casefold()] != [signature]:
+        return None
+    return state.foreground_activity, f'{package}:tab/{token}', signature
 
 
 def live_navigation_controls(state, page):
@@ -268,11 +322,18 @@ def live_navigation_controls(state, page):
 
 def live_navigation_matches(candidate, page, controls):
     """Reuse only the original single-click navigation on an equivalent live control."""
-    if (page is None or candidate.run_id != page.run_id
-            or navigation_action_key(candidate) is None
-            or (candidate.target_widget_id, candidate.navigation_identity) not in controls):
+    if page is None or candidate.run_id != page.run_id or navigation_action_key(candidate) is None:
         return False
-    return anchor_problem(candidate, page, ((ActionKind.CLICK, candidate.target_widget_id),)) is None
+    widget_id, identity = candidate.target_widget_id, candidate.navigation_identity
+    if (widget_id, identity) not in controls:
+        resource = identity[1] if len(identity) > 1 else None
+        if not isinstance(resource, str) or ':tab/' not in resource:
+            return False
+        stable = stable_navigation_identity(identity)
+        if not any(live_id == widget_id and stable_navigation_identity(live_identity) == stable
+                   for live_id, live_identity in controls):
+            return False
+    return anchor_problem(candidate, page, ((ActionKind.CLICK, widget_id),)) is None
 
 
 def _control_name(value):
@@ -287,6 +348,9 @@ _EXTERNAL_RISK_CONTROL = re.compile(
     r'facebook|twitter|instagram|you ?tube|linked ?in|tik ?tok|reddit|telegram|discord|git ?hub|'
     r'learn more|read more|more info|help center|feedback|contact us|tell a friend|invite friends|'
     r'refer a friend|import list|export list|export data|import data|open in browser)\b'
+    r'|\b(?:go\s+to\s+)?(?:system|android|device|phone|permission|permissions|notification|battery|'
+    r'accessibility|location)\s+settings\b'
+    r'|(?:去设置|前往设置|系统设置|权限设置|打开系统设置|应用权限)'
     r'|(?:创建备份|恢复备份|导入备份|分享应用|^分享$|给应用评分|应用评分|捐款|捐赠|'
     r'隐私政策|服务条款|用户协议|忘记密码|重置密码|使用\s*facebook|'
     r'了解详情|了解更多|查看帮助|帮助与反馈|意见反馈|联系我们|告诉朋友|邀请好友|推荐给朋友|'
@@ -352,6 +416,11 @@ def _is_overflow_description(description):
 
 def _resource_name(view):
     return _control_name(_text(view, 'resource_id').rpartition('/')[2])
+
+
+def _is_back_nav_control(name):
+    return bool(_BACK_NAV_CONTROL.fullmatch(name)) and not any(
+        word in name for word in _BACK_NAV_EXCEPTIONS)
 
 
 def _furniture(view):
@@ -432,7 +501,8 @@ def _follow_up(state, widget, view, kind, views_by_id):
             or name.endswith(('progress indicator', 'progress bar', 'loading indicator', 'loading spinner'))
             or 'progressbar' in _text(view, 'class').casefold()):
         return None
-    if (name in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(name) or _furniture(view)
+    if (name in _FURNITURE_CONTROLS or _is_back_nav_control(name)
+            or _PICKER_ITEM.fullmatch(name) or _furniture(view)
             or any(_furniture(views_by_id[parent]) for parent in _ancestor_ids(view, views_by_id))):
         return None
     description = _text(view, 'content_description')
@@ -441,7 +511,8 @@ def _follow_up(state, widget, view, kind, views_by_id):
     if not resource and (re.fullmatch(r'\d{1,4}', label) or _RELATIVE_TIMESTAMP.fullmatch(label)):
         return None
     normalized_label = _control_name(label)
-    if normalized_label in _FURNITURE_CONTROLS or _PICKER_ITEM.fullmatch(normalized_label):
+    if (normalized_label in _FURNITURE_CONTROLS or _is_back_nav_control(normalized_label)
+            or _PICKER_ITEM.fullmatch(normalized_label)):
         return None
     if (dismiss_action(label, resource) or dismiss_action(name, resource)
             or dismiss_action(widget.text, resource)):
@@ -743,16 +814,17 @@ def _shortlist_tier(candidate, summary, *, unreached_first=False, prefer_current
     keep_clickable_in_cluster = (
         summary.get('exploration_priority', 5) <= 1 and not summary.get('scroll_only', False)
     )
+    prefer_live_unverified = (prefer_current_page and summary.get('current_page', False)
+                              and not summary.get('dismiss_action', False)
+                              and not summary.get('goal_verified', False))
     return (
         summary.get('anchor_missing_state', False)
         or summary.get('stale_ephemeral_anchor', False)
         or summary.get('route_failed_cluster', False),
-        False if (prefer_current_page and summary.get('current_page', False)
-                  and not summary.get('dismiss_action', False))
-        else summary.get('in_stagnant_cluster', False) and not is_navigation_function(candidate.function),
+        not prefer_live_unverified and summary.get('in_stagnant_cluster', False)
+        and not is_navigation_function(candidate.function),
         summary.get('dismiss_action', False),
-        not (prefer_current_page and bool(summary.get('current_page', False))
-             and not summary.get('dismiss_action', False)),
+        not prefer_live_unverified,
         not (not prefer_current_page and (bool(summary.get('container_creation', False))
                                           or bool(summary.get('open_form_submit', False)))),
         not unreached_first,

@@ -99,6 +99,8 @@ class SubtreeFrontierSession:
     tried_backtrack_dismiss_ids: frozenset[str] = frozenset()
     external_recoveries: int = 0
     backtrack_steps: int = 0
+    external_back_steps: int = 0
+    pending_backtrack_depth: int | None = None
 
 
 def _heuristic_key(action):
