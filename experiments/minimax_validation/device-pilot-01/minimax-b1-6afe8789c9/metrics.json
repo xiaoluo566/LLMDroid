@@ -1,0 +1,13 @@
+{
+  "elapsed_seconds": 19.125,
+  "events": 0,
+  "model_calls": 1,
+  "known_tokens": 6982,
+  "tokens": 6982,
+  "unknown_usage_calls": 0,
+  "replans": 0,
+  "coverage": null,
+  "monetary_cost": null,
+  "status": "AGENT_FAILURE",
+  "reason": "single_agent output failed schema validation"
+}

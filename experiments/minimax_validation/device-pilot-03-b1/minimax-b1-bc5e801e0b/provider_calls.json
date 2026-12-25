@@ -1,0 +1,26 @@
+[
+  {
+    "request_id": "minimax-b1-bc5e801e0b:1:single_agent",
+    "provider_request_id": "077da9cc8fdf816a98ca4017ff1e342a",
+    "stop_reason": "end_turn",
+    "input_tokens": 2536,
+    "output_tokens": 102,
+    "elapsed_seconds": 4.515999999828637
+  },
+  {
+    "request_id": "minimax-b1-bc5e801e0b:2:single_agent",
+    "provider_request_id": "077da9d3a4d72fd52585bcb06729e30d",
+    "stop_reason": "end_turn",
+    "input_tokens": 2506,
+    "output_tokens": 48,
+    "elapsed_seconds": 1.75
+  },
+  {
+    "request_id": "minimax-b1-bc5e801e0b:3:single_agent",
+    "provider_request_id": "077da9da36dc4e65e62c52040fb80caf",
+    "stop_reason": "end_turn",
+    "input_tokens": 2407,
+    "output_tokens": 64,
+    "elapsed_seconds": 2.030999999959022
+  }
+]

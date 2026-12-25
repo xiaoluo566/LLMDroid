@@ -1,0 +1,74 @@
+[
+  {
+    "request_id": "minimax-m-f6bda57371:1:planner",
+    "provider_request_id": "077da92403650166ee33551999939b7d",
+    "stop_reason": "end_turn",
+    "input_tokens": 2345,
+    "output_tokens": 157,
+    "elapsed_seconds": 5.063000000081956
+  },
+  {
+    "request_id": "minimax-m-f6bda57371:1:data",
+    "provider_request_id": "077da92889e6a10da23f6218a3148de3",
+    "stop_reason": "end_turn",
+    "input_tokens": 2354,
+    "output_tokens": 19,
+    "elapsed_seconds": 2.422000000020489
+  },
+  {
+    "request_id": "minimax-m-f6bda57371:minimax-m-f6bda57371:a1:oracle",
+    "provider_request_id": "077da92a824f8d0420576ee626d7fc8c",
+    "stop_reason": "end_turn",
+    "input_tokens": 2398,
+    "output_tokens": 41,
+    "elapsed_seconds": 1.546000000089407
+  },
+  {
+    "request_id": "minimax-m-f6bda57371:2:planner",
+    "provider_request_id": "077da9311659f6858c65a96e9b5daf5b",
+    "stop_reason": "end_turn",
+    "input_tokens": 2440,
+    "output_tokens": 241,
+    "elapsed_seconds": 3.0
+  },
+  {
+    "request_id": "minimax-m-f6bda57371:2:data",
+    "provider_request_id": "077da93436cc0fe1e82891fb7328f5f6",
+    "stop_reason": "end_turn",
+    "input_tokens": 2462,
+    "output_tokens": 21,
+    "elapsed_seconds": 1.5
+  },
+  {
+    "request_id": "minimax-m-f6bda57371:minimax-m-f6bda57371:a2:oracle",
+    "provider_request_id": "077da935bf06cb96af32dbb3ad57e631",
+    "stop_reason": "end_turn",
+    "input_tokens": 2368,
+    "output_tokens": 110,
+    "elapsed_seconds": 2.202999999979511
+  },
+  {
+    "request_id": "minimax-m-f6bda57371:3:planner",
+    "provider_request_id": "077da93cf1b603408219089b5e713c1a",
+    "stop_reason": "end_turn",
+    "input_tokens": 2341,
+    "output_tokens": 115,
+    "elapsed_seconds": 3.296000000089407
+  },
+  {
+    "request_id": "minimax-m-f6bda57371:3:data",
+    "provider_request_id": "077da93ff44dc2a5ae24906e8b3eea1a",
+    "stop_reason": "end_turn",
+    "input_tokens": 178,
+    "output_tokens": 7,
+    "elapsed_seconds": 1.327999999979511
+  },
+  {
+    "request_id": "minimax-m-f6bda57371:minimax-m-f6bda57371:a3:oracle",
+    "provider_request_id": "077da941588d6bef1df4f056872369a1",
+    "stop_reason": "end_turn",
+    "input_tokens": 2531,
+    "output_tokens": 68,
+    "elapsed_seconds": 2.8600000001024455
+  }
+]

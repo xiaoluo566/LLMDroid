@@ -1,0 +1,27 @@
+{
+  "goal_id": "wiki-revisit-saved-pilot",
+  "rules": [
+    {
+      "rule_id": "private-final",
+      "requirement_id": "selected-saved",
+      "kind": "text_equals",
+      "expected_source": "registered_rule",
+      "expected": "Saved",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_large_label_view"
+    }
+  ],
+  "sequence": [
+    {
+      "kind": "CLICK",
+      "resource_id": "org.wikipedia:id/nav_tab_reading_lists"
+    },
+    {
+      "kind": "CLICK",
+      "resource_id": "org.wikipedia:id/nav_tab_search"
+    },
+    {
+      "kind": "CLICK",
+      "resource_id": "org.wikipedia:id/nav_tab_reading_lists"
+    }
+  ]
+}

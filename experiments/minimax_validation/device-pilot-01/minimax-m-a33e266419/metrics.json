@@ -1,0 +1,13 @@
+{
+  "elapsed_seconds": 21.79700000002049,
+  "events": 1,
+  "model_calls": 5,
+  "known_tokens": 25556,
+  "tokens": 25556,
+  "unknown_usage_calls": 0,
+  "replans": 0,
+  "coverage": null,
+  "monetary_cost": null,
+  "status": "BUDGET_EXHAUSTED",
+  "reason": "Token budget exhausted"
+}

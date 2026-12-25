@@ -1,0 +1,233 @@
+{
+  "kind": "REAL_MINIMAX_REAL_DEVICE_ENGINEERING_PILOT",
+  "timestamp_utc": "2026-12-25T14:06:03.517884+00:00",
+  "model": "MiniMax-M3.1-Flash",
+  "configured_model": "MiniMax-M2.7",
+  "retired_model_provider_error": 2069,
+  "credential_source": "Existing CC Switch MiniMax provider, read-only, credential not exported",
+  "base_commit": "6a9ebbb05fb40029abcade00e93a55f2f6255d14",
+  "source_sha256": {
+    "fixed_runtime.py": "c34ecc39e80712a30b81127bf8acb76fba715f898dbf781559cf03e5a6087df6",
+    "oracle_agent.py": "de229428913e578f3f52f923ffbcb796e5bd6927d6cf18d239a42f56e97fae06",
+    "experiment.py": "8dc4af677d546976cbfe916bc04d98652eed07f00cec15b826e6f3ea9211df3b",
+    "minimax_backend.py": "3d2f0ef9e129919bc9da37469b23e40f7859512a6a0d01cee8d8a7f289f82e99"
+  },
+  "api_attempts": 22,
+  "known_usage_tokens": 63003,
+  "probes_without_usage": 2,
+  "monetary_cost": null,
+  "api_probes": [
+    {
+      "kind": "REAL_MINIMAX_API_PROBE",
+      "started_at": "2026-12-25T13:49:53.199671+00:00",
+      "model": "MiniMax-M2.7",
+      "base_url": "https://api.minimaxi.com/v1",
+      "credential_source": "CC Switch read-only provider",
+      "model_calls": 1,
+      "device_events": 0,
+      "auto_retries": 0,
+      "status": "FAIL",
+      "error_type": "NotFoundError",
+      "http_status": 404,
+      "input_tokens": null,
+      "output_tokens": null,
+      "elapsed_seconds": 2.6879999998491257
+    },
+    {
+      "kind": "REAL_MINIMAX_API_PROBE",
+      "started_at": "2026-12-25T13:50:45.310392+00:00",
+      "model": "MiniMax-M2.7",
+      "base_url": "https://api.minimaxi.com/v1",
+      "credential_source": "CC Switch read-only provider",
+      "model_calls": 1,
+      "device_events": 0,
+      "auto_retries": 0,
+      "protocol": "anthropic-messages",
+      "status": "FAIL",
+      "error_type": "MiniMaxAPIError",
+      "http_status": 404,
+      "error_code": "not_found_error",
+      "message": "The model \"MiniMax-M2.7\" is no longer available. (2069)",
+      "input_tokens": null,
+      "output_tokens": null,
+      "elapsed_seconds": 2.1869999999180436
+    },
+    {
+      "kind": "REAL_MINIMAX_API_PROBE",
+      "started_at": "2026-12-25T13:51:19.846425+00:00",
+      "model": "MiniMax-M3.1-Flash",
+      "configured_model": "MiniMax-M2.7",
+      "base_url": "https://api.minimaxi.com/v1",
+      "credential_source": "CC Switch read-only provider",
+      "model_calls": 1,
+      "device_events": 0,
+      "auto_retries": 0,
+      "protocol": "anthropic-messages",
+      "status": "PASS",
+      "input_tokens": 110,
+      "output_tokens": 25,
+      "elapsed_seconds": 2.780999999959022
+    }
+  ],
+  "goal_runs": [
+    {
+      "phase": "device-pilot-01",
+      "run_id": "minimax-m-a33e266419",
+      "group": "M",
+      "runtime_status": "BUDGET_EXHAUSTED",
+      "independent_status": "UNKNOWN",
+      "model_calls": 5,
+      "completed_actions": 1,
+      "complete_sequence": false,
+      "metrics": {
+        "elapsed_seconds": 21.82799999997951,
+        "events": 1,
+        "model_calls": 5,
+        "known_tokens": 25556,
+        "tokens": 25556,
+        "unknown_usage_calls": 0,
+        "replans": 0,
+        "coverage": null,
+        "monetary_cost": null
+      },
+      "reason": "Token budget exhausted",
+      "verified_sequence_evaluation": "UNKNOWN",
+      "evidence_directory": "experiments/minimax_validation/device-pilot-01/minimax-m-a33e266419"
+    },
+    {
+      "phase": "device-pilot-01",
+      "run_id": "minimax-b1-6afe8789c9",
+      "group": "B1",
+      "runtime_status": "AGENT_FAILURE",
+      "independent_status": "UNKNOWN",
+      "model_calls": 1,
+      "completed_actions": 0,
+      "complete_sequence": false,
+      "metrics": {
+        "elapsed_seconds": 19.140999999828637,
+        "events": 0,
+        "model_calls": 1,
+        "known_tokens": 6982,
+        "tokens": 6982,
+        "unknown_usage_calls": 0,
+        "replans": 0,
+        "coverage": null,
+        "monetary_cost": null
+      },
+      "reason": "single_agent output failed schema validation",
+      "verified_sequence_evaluation": "UNKNOWN",
+      "evidence_directory": "experiments/minimax_validation/device-pilot-01/minimax-b1-6afe8789c9"
+    },
+    {
+      "phase": "device-pilot-02",
+      "run_id": "minimax-m-f6bda57371",
+      "group": "M",
+      "runtime_status": "PASS",
+      "independent_status": "PASS",
+      "model_calls": 9,
+      "completed_actions": 3,
+      "complete_sequence": true,
+      "metrics": {
+        "elapsed_seconds": 37.25,
+        "events": 3,
+        "model_calls": 9,
+        "known_tokens": 20196,
+        "tokens": 20196,
+        "unknown_usage_calls": 0,
+        "replans": 0,
+        "coverage": null,
+        "monetary_cost": null
+      },
+      "reason": "All public required rules passed; independent evaluation still required",
+      "verified_sequence_evaluation": "PASS",
+      "evidence_directory": "experiments/minimax_validation/device-pilot-02/minimax-m-f6bda57371"
+    },
+    {
+      "phase": "device-pilot-02",
+      "run_id": "minimax-b1-29698bf400",
+      "group": "B1",
+      "runtime_status": "AGENT_FAILURE",
+      "independent_status": "UNKNOWN",
+      "model_calls": 1,
+      "completed_actions": 0,
+      "complete_sequence": false,
+      "metrics": {
+        "elapsed_seconds": 4.187999999849126,
+        "events": 0,
+        "model_calls": 1,
+        "known_tokens": 2471,
+        "tokens": 2471,
+        "unknown_usage_calls": 0,
+        "replans": 0,
+        "coverage": null,
+        "monetary_cost": null
+      },
+      "reason": "Proposal rejected (ValueError)",
+      "verified_sequence_evaluation": "UNKNOWN",
+      "evidence_directory": "experiments/minimax_validation/device-pilot-02/minimax-b1-29698bf400"
+    },
+    {
+      "phase": "device-pilot-03-b1",
+      "run_id": "minimax-b1-bc5e801e0b",
+      "group": "B1",
+      "runtime_status": "PASS",
+      "independent_status": "PASS",
+      "model_calls": 3,
+      "completed_actions": 3,
+      "complete_sequence": true,
+      "metrics": {
+        "elapsed_seconds": 22.358999999938533,
+        "events": 3,
+        "model_calls": 3,
+        "known_tokens": 7663,
+        "tokens": 7663,
+        "unknown_usage_calls": 0,
+        "replans": 0,
+        "coverage": null,
+        "monetary_cost": null
+      },
+      "reason": "All public required rules passed; independent evaluation still required",
+      "verified_sequence_evaluation": "PASS",
+      "evidence_directory": "experiments/minimax_validation/device-pilot-03-b1/minimax-b1-bc5e801e0b"
+    }
+  ],
+  "model_generated_case_replay": {
+    "status": "PASS",
+    "reason": "All recorded events replayed in order; business evaluation is separate",
+    "replayed_steps": 3,
+    "total_steps": 3,
+    "evidence_refs": [
+      "events/event_2026-12-25_220108.json",
+      "events/event_2026-12-25_220112.json",
+      "events/event_2026-12-25_220117.json"
+    ],
+    "business_success": null
+  },
+  "tests": {
+    "passed": 1392,
+    "failed": 0,
+    "skipped": 0,
+    "warnings": 58,
+    "subtests_passed": 190,
+    "elapsed_seconds": 31.88
+  },
+  "coverage": {
+    "covered_lines": 6239,
+    "num_statements": 6676,
+    "percent_covered": 93.45416417016177,
+    "percent_covered_display": "93",
+    "missing_lines": 437,
+    "excluded_lines": 4,
+    "percent_statements_covered": 93.45416417016177,
+    "percent_statements_covered_display": "93"
+  },
+  "main_experiment": false,
+  "human_cross_review": false,
+  "limitations": [
+    "One app and one three-step navigation goal; versions changed during pilot",
+    "Formal goal set and clean snapshots not frozen",
+    "No research success-rate or superiority claim",
+    "Variable and recovery live-model validation still pending",
+    "Fees and coverage unavailable"
+  ]
+}

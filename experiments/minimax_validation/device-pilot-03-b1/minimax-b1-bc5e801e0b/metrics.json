@@ -1,0 +1,13 @@
+{
+  "elapsed_seconds": 22.343000000109896,
+  "events": 3,
+  "model_calls": 3,
+  "known_tokens": 7663,
+  "tokens": 7663,
+  "unknown_usage_calls": 0,
+  "replans": 0,
+  "coverage": null,
+  "monetary_cost": null,
+  "status": "PASS",
+  "reason": "All public required rules passed; independent evaluation still required"
+}

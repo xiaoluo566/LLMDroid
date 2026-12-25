@@ -1,0 +1,13 @@
+{
+  "elapsed_seconds": 4.1719999997876585,
+  "events": 0,
+  "model_calls": 1,
+  "known_tokens": 2471,
+  "tokens": 2471,
+  "unknown_usage_calls": 0,
+  "replans": 0,
+  "coverage": null,
+  "monetary_cost": null,
+  "status": "AGENT_FAILURE",
+  "reason": "Proposal rejected (ValueError)"
+}

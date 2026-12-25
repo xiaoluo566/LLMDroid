@@ -1,0 +1,12 @@
+{
+  "status": "PASS",
+  "reason": "All recorded events replayed in order; business evaluation is separate",
+  "replayed_steps": 3,
+  "total_steps": 3,
+  "evidence_refs": [
+    "events/event_2026-12-25_220108.json",
+    "events/event_2026-12-25_220112.json",
+    "events/event_2026-12-25_220117.json"
+  ],
+  "business_success": null
+}

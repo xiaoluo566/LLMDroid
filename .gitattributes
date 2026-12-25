@@ -5,3 +5,5 @@ ExperimentalDataset/Twitch.apk filter=lfs diff=lfs merge=lfs -text
 # Preserve byte hashes of actual captured evidence across Windows/Linux checkouts.
 tests/fixtures/maestro_b/native_pages/*.json -text whitespace=cr-at-eol
 experiments/validation_b/**/*.json -text whitespace=cr-at-eol
+experiments/minimax_validation/**/*.json -text whitespace=cr-at-eol
+experiments/minimax_validation/**/*.jsonl -text whitespace=cr-at-eol

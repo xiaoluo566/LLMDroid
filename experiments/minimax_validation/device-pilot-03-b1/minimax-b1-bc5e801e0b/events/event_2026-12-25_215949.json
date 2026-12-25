@@ -1,0 +1,65 @@
+{
+  "tag": "2026-12-25_215949",
+  "event": {
+    "event_type": "touch",
+    "log_lines": null,
+    "action_type": "CLICK",
+    "logger": "Logger",
+    "_InputEvent__visit_count": 1,
+    "_target": "Widget",
+    "_UIEvent__state": null,
+    "_UIEvent__listener": null,
+    "x": null,
+    "y": null,
+    "view": {
+      "package": "org.wikipedia",
+      "visible": true,
+      "checkable": false,
+      "child_count": 2,
+      "editable": false,
+      "clickable": true,
+      "is_password": false,
+      "focusable": true,
+      "enabled": true,
+      "content_description": "Search",
+      "children": [
+        47,
+        50
+      ],
+      "focused": false,
+      "bounds": [
+        [
+          432,
+          2076
+        ],
+        [
+          648,
+          2274
+        ]
+      ],
+      "resource_id": "org.wikipedia:id/nav_tab_search",
+      "checked": false,
+      "text": null,
+      "class": "android.widget.FrameLayout",
+      "scrollable": false,
+      "selected": false,
+      "long_clickable": false,
+      "parent": 33,
+      "temp_id": 46,
+      "size": "216*198",
+      "signature": "[class]android.widget.FrameLayout[resource_id]org.wikipedia:id/nav_tab_search[text]None[enabled,,]",
+      "view_str": "a6a086bc82b16f051f27362bd49f3066",
+      "widget": "Widget",
+      "content_free_signature": "[class]android.widget.FrameLayout[resource_id]org.wikipedia:id/nav_tab_search",
+      "allowed_actions": [
+        "touch"
+      ],
+      "special_attrs": [],
+      "local_id": "12",
+      "desc": "<button text='Search' bound_box=432,2076,648,2274></button>"
+    }
+  },
+  "start_state": "cb6d709c78f2d9ad1892b9ad6f53d03f",
+  "stop_state": "06bcd9a15eb09639cd2ee6906fd45d7e",
+  "event_str": "TouchEvent(state=cb6d709c78f2d9ad1892b9ad6f53d03f, view=a6a086bc82b16f051f27362bd49f3066(MainActivity}/FrameLayout-))"
+}

@@ -1,0 +1,19 @@
+{
+  "kind": "REAL_MINIMAX_API_PROBE",
+  "started_at": "2026-12-25T13:50:45.310392+00:00",
+  "model": "MiniMax-M2.7",
+  "base_url": "https://api.minimaxi.com/v1",
+  "credential_source": "CC Switch read-only provider",
+  "model_calls": 1,
+  "device_events": 0,
+  "auto_retries": 0,
+  "protocol": "anthropic-messages",
+  "status": "FAIL",
+  "error_type": "MiniMaxAPIError",
+  "http_status": 404,
+  "error_code": "not_found_error",
+  "message": "The model \"MiniMax-M2.7\" is no longer available. (2069)",
+  "input_tokens": null,
+  "output_tokens": null,
+  "elapsed_seconds": 2.1869999999180436
+}

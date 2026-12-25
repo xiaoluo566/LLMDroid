@@ -1,5 +1,7 @@
 # 组员 B 工程交接与实测边界
 
+后续更新：用户已授权使用之前的 MiniMax API，已完成真实模型加真实设备的三步 pilot 和严格回放。详见 `MINIMAX_B_REAL_TEST_REPORT.md`；下文“模型调用为零、未配置模型”的描述是首次工程交付时的历史状态，不代表更新后的测试状态。正式主实验仍未完成。
+
 本轮从合作仓库 `A-clc` 的 `59bd19676d48898dd0e624a36d17bb8c09390aef` 建立本地 `feat/maestro-bridge-oracle-b`。原 `D:\something\codex\LLMDroid\源代码` 和 `.git` 在检查时为空目录，不能作为有效工作树，因此将合作仓库检出到 `D:\something\codex\项目实践2\LLMDroid`。旧复现归档已核查，模拟器中的九款原应用仍在；真实检查使用现有模拟器和其中已安装的 APK，没有重新下载实验应用。A 的 schemas、session、graph、Planner、Data 和动态探索逻辑未重写。
 
 B 新增 bridge.py、oracle_agent.py、oracle_feedback.py、case_export.py、experiment.py、fixed_runtime.py、strict_replay_policy.py。bridge 复用真实 DeviceState 和原 UTG；固定目标入口使用 A 的版本化动作与状态对象。InputManager 仅增加 maestro_fixed 和 maestro_replay 两个显式入口，原模式仍保留。所有设备动作由原 InputManager/EventLog 发送，过期绑定在 preflight 拒绝；执行不明停止，不自动重发保存或提交。Oracle 使用独立模型接口，从预登记白名单要求中产生提案，冻结后程序求值，缺证据为 UNKNOWN；没有以页面变化充当业务成功。

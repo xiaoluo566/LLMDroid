@@ -1,0 +1,3 @@
+{"seq": 1, "timestamp": "2026-12-25T13:54:32.993778+00:00", "role": "single_agent", "event": "request", "request_id": "minimax-b1-6afe8789c9:1:single_agent", "state_version": 1}
+{"seq": 2, "timestamp": "2026-12-25T13:54:51.553936+00:00", "role": "single_agent", "event": "request_failed", "request_id": "minimax-b1-6afe8789c9:1:single_agent", "error_type": "ResponseFormatError"}
+{"seq": 3, "timestamp": "2026-12-25T13:54:51.555496+00:00", "role": "control", "event": "terminal", "status": "AGENT_FAILURE", "reason": "single_agent output failed schema validation"}

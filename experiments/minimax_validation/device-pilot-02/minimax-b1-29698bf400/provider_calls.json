@@ -1,0 +1,10 @@
+[
+  {
+    "request_id": "minimax-b1-29698bf400:1:single_agent",
+    "provider_request_id": "077da94fc1214ad118ee1b1d17d6ca42",
+    "stop_reason": "end_turn",
+    "input_tokens": 2364,
+    "output_tokens": 107,
+    "elapsed_seconds": 3.6089999999385327
+  }
+]

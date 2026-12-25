@@ -1,0 +1,144 @@
+{
+  "schema_version": "maestro-b/1",
+  "run_id": "minimax-m-a33e266419",
+  "goal": {
+    "goal_id": "wiki-revisit-saved-pilot",
+    "description": "Starting on Search, open Saved, return to Search, then reopen Saved. Verify the selected tab title after each action. This is a navigation pilot.",
+    "package": "org.wikipedia",
+    "initial_state": "06bcd9a15eb09639cd2ee6906fd45d7e",
+    "reset": {
+      "snapshot": "OBSERVED_BOOTSTRAP_NOT_FROZEN_SNAPSHOT"
+    },
+    "budget": {
+      "seconds": 300,
+      "events": 40,
+      "model_calls": 12,
+      "tokens": 24000,
+      "replans": 2
+    },
+    "steps": [
+      {
+        "kind": "CLICK",
+        "resource_id": "org.wikipedia:id/nav_tab_reading_lists",
+        "rules": [
+          {
+            "rule_id": "tab-0",
+            "requirement_id": "tab-selected-0",
+            "kind": "text_equals",
+            "expected_source": "public_goal",
+            "expected": "Saved",
+            "widget_id": null,
+            "resource_id": "org.wikipedia:id/navigation_bar_item_large_label_view",
+            "variable_ref": null,
+            "required": true
+          }
+        ]
+      },
+      {
+        "kind": "CLICK",
+        "resource_id": "org.wikipedia:id/nav_tab_search",
+        "rules": [
+          {
+            "rule_id": "tab-1",
+            "requirement_id": "tab-selected-1",
+            "kind": "text_equals",
+            "expected_source": "public_goal",
+            "expected": "Search",
+            "widget_id": null,
+            "resource_id": "org.wikipedia:id/navigation_bar_item_large_label_view",
+            "variable_ref": null,
+            "required": true
+          }
+        ]
+      },
+      {
+        "kind": "CLICK",
+        "resource_id": "org.wikipedia:id/nav_tab_reading_lists",
+        "rules": [
+          {
+            "rule_id": "tab-2",
+            "requirement_id": "tab-selected-2",
+            "kind": "text_equals",
+            "expected_source": "public_goal",
+            "expected": "Saved",
+            "widget_id": null,
+            "resource_id": "org.wikipedia:id/navigation_bar_item_large_label_view",
+            "variable_ref": null,
+            "required": true
+          }
+        ]
+      }
+    ],
+    "template_eligible": true,
+    "reviewed": false
+  },
+  "steps": [
+    {
+      "action_id": "minimax-m-a33e266419:a1",
+      "action": {
+        "action_id": "minimax-m-a33e266419:a1",
+        "kind": "CLICK",
+        "widget_id": "wf86cc5e947a386b1",
+        "source_state_version": 1,
+        "value": null,
+        "value_ref": null
+      },
+      "execution": {
+        "action_id": "minimax-m-a33e266419:a1",
+        "dispatched": true,
+        "before_state_version": 1,
+        "after_state_version": 2,
+        "execution_status": "OBSERVED",
+        "next_subgoal": null
+      },
+      "event_ref": "events/event_2026-12-25_215414.json",
+      "oracle": {
+        "run_id": "minimax-m-a33e266419",
+        "goal_id": "wiki-revisit-saved-pilot",
+        "action_id": "minimax-m-a33e266419:a1",
+        "before_version": 1,
+        "oracle_revision": 1,
+        "rules": [
+          {
+            "rule_id": "tab-0",
+            "requirement_id": "tab-selected-0",
+            "kind": "text_equals",
+            "expected_source": "public_goal",
+            "expected": "Saved",
+            "widget_id": null,
+            "resource_id": "org.wikipedia:id/navigation_bar_item_large_label_view",
+            "variable_ref": null,
+            "required": true
+          }
+        ],
+        "expected_values": [
+          [
+            "tab-0",
+            "Saved"
+          ]
+        ],
+        "evidence_requests": [
+          "UI snapshot"
+        ]
+      },
+      "results": [
+        {
+          "rule_id": "tab-0",
+          "oracle_revision": 1,
+          "status": "PASS",
+          "observed": "Saved",
+          "expected": "Saved",
+          "evidence_refs": [
+            "events/event_2026-12-25_215414.json"
+          ],
+          "reason": "Frozen rule evaluated"
+        }
+      ],
+      "start_state": "06bcd9a15eb09639cd2ee6906fd45d7e",
+      "stop_state": "cb6d709c78f2d9ad1892b9ad6f53d03f",
+      "event_sha256": "f8fb3ab83fdfdfe090613c3b32ef232f06ba167428d27a3ea99f21766e1c9d1c"
+    }
+  ],
+  "status": "BUDGET_EXHAUSTED",
+  "reason": "Token budget exhausted"
+}

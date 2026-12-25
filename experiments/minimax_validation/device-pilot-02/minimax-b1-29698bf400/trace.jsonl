@@ -1,0 +1,3 @@
+{"seq": 1, "timestamp": "2026-12-25T13:57:34.610495+00:00", "role": "single_agent", "event": "request", "request_id": "minimax-b1-29698bf400:1:single_agent", "state_version": 1}
+{"seq": 2, "timestamp": "2026-12-25T13:57:38.211320+00:00", "role": "single_agent", "event": "response", "request_id": "minimax-b1-29698bf400:1:single_agent", "proposal": {"step_index": 0, "value": null, "rule_ids": ["tab-selected-0"]}, "input_tokens": 2364, "output_tokens": 107}
+{"seq": 3, "timestamp": "2026-12-25T13:57:38.213538+00:00", "role": "control", "event": "terminal", "status": "AGENT_FAILURE", "reason": "Proposal rejected (ValueError)"}
