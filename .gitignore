@@ -6,3 +6,6 @@ runs/
 outputs/
 *.log
 reports/
+.venv-b/
+.local-b/
+*.apk

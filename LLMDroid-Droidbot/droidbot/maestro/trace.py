@@ -15,12 +15,15 @@ _REDACTED = frozenset({
     'secret', 'token', 'accesstoken', 'refreshtoken', 'rawpayload', 'payload',
 })
 _ENVELOPE_KEYS = frozenset({'seq', 'timestamp', 'role', 'event'})
+_SECRET_TEXT = re.compile(r'(?i)(?:\bsk-[A-Za-z0-9_-]{12,}|\bBearer\s+[A-Za-z0-9_.-]{12,})')
 
 
 def _serializable(value):
     if isinstance(value, Enum):
         return _serializable(value.value)
-    if value is None or isinstance(value, (str, int, float, bool)):
+    if isinstance(value, str):
+        return _SECRET_TEXT.sub('[redacted]', value)
+    if value is None or isinstance(value, (int, float, bool)):
         return value
     if isinstance(value, Path):
         return str(value)
