@@ -91,6 +91,12 @@ class InputManager(object):
             input_policy = LLM_Guided_Policy(device, app, self.random_input)
         elif self.policy_name == POLICY_REPLAY:
             input_policy = UtgReplayPolicy(device, app, self.replay_output)
+        elif self.policy_name == 'maestro_fixed':
+            from .maestro.fixed_runtime import create_fixed_policy
+            input_policy = create_fixed_policy(device, app)
+        elif self.policy_name == 'maestro_replay':
+            from .maestro.strict_replay_policy import create_strict_replay_policy
+            input_policy = create_strict_replay_policy(device, app, self.replay_output)
         elif self.policy_name == POLICY_MANUAL:
             input_policy = ManualPolicy(device, app, code_coverage)
         else:

@@ -89,6 +89,8 @@ def parse_args():
                         help="Ignore Ad views by checking resource_id.")
     parser.add_argument("-replay_output", action="store", dest="replay_output",
                         help="The droidbot output directory being replayed.")
+    parser.add_argument('-coverage', choices=['time', 'androlog', 'jacoco'], default='androlog',
+                        help='Coverage backend. Use time for uninstrumented APK smoke tests; no coverage claim.')
     options = parser.parse_args()
     # print options
     return options
@@ -165,6 +167,7 @@ def main():
             master=opts.master,
             humanoid=opts.humanoid,
             ignore_ad=opts.ignore_ad,
+            code_coverage=opts.coverage,
             replay_output=opts.replay_output)
         droidbot.start()
     return
