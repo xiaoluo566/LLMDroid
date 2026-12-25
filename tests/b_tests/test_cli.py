@@ -46,6 +46,18 @@ def test_goal_change_rejected_before_paid_action(tmp_path):
         cli.execute(args)
 
 
+def test_minimax_does_not_silently_run_an_unadapted_b0(tmp_path):
+    g = goal()
+    write_json(tmp_path / 'goals', [g])
+    write_json(tmp_path / 'matrix', build_matrix([g], 1))
+    args = argparse.Namespace(goals=str(tmp_path / 'goals'), matrix=str(tmp_path / 'matrix'),
+            run_id='g-B0-1', snapshot='clean', model='MiniMax-M3.1-Flash', provider='minimax')
+    with patch.object(cli.subprocess, 'run') as run:
+        with pytest.raises(ValueError, match='not adapted'):
+            cli.execute(args)
+    run.assert_not_called()
+
+
 def test_batch_serial_filter_uses_same_frozen_rows(tmp_path):
     g = goal()
     write_json(tmp_path / 'goals', [g])

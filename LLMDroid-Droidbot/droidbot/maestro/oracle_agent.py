@@ -13,6 +13,23 @@ ORACLE_INSTRUCTION = (
 )
 
 
+def model_widgets(snapshot):
+    """Shared compact perception; geometry stays in the deterministic executor."""
+    rows = []
+    for widget in snapshot.widgets:
+        row = dict(id=widget.widget_id, type=widget.widget_type, text=widget.text)
+        if widget.resource_id:
+            row['resource_id'] = widget.resource_id
+        if widget.allowed_actions:
+            row['actions'] = [kind.value for kind in widget.allowed_actions]
+        if widget.selected:
+            row['selected'] = True
+        if widget.checked:
+            row['checked'] = True
+        rows.append(row)
+    return rows
+
+
 @dataclass(frozen=True)
 class FrozenOracle:
     run_id: str
@@ -80,7 +97,7 @@ class OracleAgent:
             'remaining_budget': asdict(state.budget), 'action': asdict(action),
             'variables': dict(state.variables),
             'public_requirements': requirements,
-            'widgets': [asdict(w) for w in snapshot.widgets],
+            'widgets': model_widgets(snapshot),
         }, self.timeout))
         try:
             data = response.data

@@ -121,3 +121,19 @@ def test_replay_rejects_stale_bounds_and_ambiguous_native_controls():
     assert not replay_target_live(event, SimpleNamespace(views=[dict(view, bounds=[[1, 1], [11, 11]])]))
     assert not replay_target_live(event, SimpleNamespace(views=[view, view]))
     assert not replay_target_live(event, SimpleNamespace(views=[dict(view, visible=False)]))
+
+
+def test_fixed_policy_uses_minimax_provider_without_openai_client(tmp_path, monkeypatch):
+    for name in ('goal', 'manifest'):
+        write_json(tmp_path / (name + '.json'), {})
+        monkeypatch.setenv('MAESTRO_' + name.upper() + '_FILE', str(tmp_path / (name + '.json')))
+    monkeypatch.setenv('MAESTRO_PROVIDER', 'minimax')
+    monkeypatch.setenv('MAESTRO_MODEL', 'MiniMax-M3.1-Flash')
+    monkeypatch.setenv('MINIMAX_API_KEY', 'test-placeholder')
+    monkeypatch.setenv('MINIMAX_BASE_URL', 'https://api.minimaxi.com/v1')
+    app = SimpleNamespace(output_dir=str(tmp_path / 'out'))
+    with patch('droidbot.maestro.minimax_backend.MiniMaxBackend') as backend, patch('openai.OpenAI') as openai:
+        create_fixed_policy(Mock(), app)
+    backend.assert_called_once_with('test-placeholder', 'MiniMax-M3.1-Flash',
+        'https://api.minimaxi.com/anthropic', max_tokens=2048, effort='low')
+    openai.assert_not_called()

@@ -186,3 +186,11 @@ def test_a3_ineligible_and_invalid_group_rejected(tmp_path):
         setup(tmp_path, 'A3', spec)
     with pytest.raises(ValueError):
         setup(tmp_path, 'B0')
+
+
+def test_single_agent_requirement_id_is_not_accepted_as_rule_id(tmp_path):
+    backend = CallableDecisionBackend(lambda r: ModelResponse(r.request_id, dict(
+        step_index=0, value='hello', rule_ids=['req']), 10, 5))
+    runtime, _ = setup(tmp_path, 'B1', backend=backend)
+    send(runtime, tmp_path)
+    assert runtime.status == 'AGENT_FAILURE' and runtime.ledger.events == 0

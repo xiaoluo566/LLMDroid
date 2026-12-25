@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from maestro.decision_backend import CallableDecisionBackend, ModelResponse, ResponseFormatError
-from maestro.oracle_agent import OracleAgent, OracleGate
+from maestro.oracle_agent import OracleAgent, OracleGate, model_widgets
 from maestro.oracle_feedback import FeedbackClassifier, OracleRule, RuleChecker
 from maestro.schemas import ActionProposal, GoalState, PageSnapshot, WidgetSnapshot
 
@@ -167,3 +167,14 @@ def test_feedback_routing(flag, category, role):
 def test_rule_failure_is_candidate_and_missing_is_uncertain():
     assert FeedbackClassifier().classify(status='FAIL').category == 'BUG_CANDIDATE'
     assert FeedbackClassifier().classify().category == 'ORACLE_UNCERTAIN'
+
+
+def test_compact_shared_perception_preserves_evidence_without_execution_geometry():
+    original = page(widgets=(WidgetSnapshot('title', 'input', 'hello', 'app:id/title',
+                                           selected=True, checked=True, bounds=(0, 0, 10, 10)),))
+    view = model_widgets(original)[0]
+    assert view['id'] == 'title' and view['text'] == 'hello'
+    assert view['resource_id'] == 'app:id/title' and view['selected'] and view['checked']
+    assert 'TEXT' in view['actions']
+    assert 'bounds' not in view and 'input_occluded' not in view
+    assert original.widgets[0].bounds == (0, 0, 10, 10)

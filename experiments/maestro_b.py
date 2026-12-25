@@ -50,12 +50,14 @@ def main(argv=None):
     run.add_argument('--adb', default='adb')
     run.add_argument('--runs', default=str(ROOT / 'runs'))
     run.add_argument('--model', default=os.environ.get('MAESTRO_MODEL'))
+    run.add_argument('--provider', choices=['openai-compatible', 'minimax'], default='openai-compatible')
     batch = sub.add_parser('batch', help='Serial batch; no implicit retries')
     batch.add_argument('--matrix', required=True)
     batch.add_argument('--goals', required=True)
     batch.add_argument('--environment', required=True, help='JSON map package -> APK, device, snapshot, adb')
     batch.add_argument('--runs', default=str(ROOT / 'runs'))
     batch.add_argument('--model', default=os.environ.get('MAESTRO_MODEL'))
+    batch.add_argument('--provider', choices=['openai-compatible', 'minimax'], default='openai-compatible')
     batch.add_argument('--group', choices=['B0', 'B1', 'M', 'A1', 'A2', 'A3'])
     args = parser.parse_args(argv)
     if args.command == 'plan':
@@ -109,7 +111,16 @@ def execute(args):
         raise ValueError('Goal must be reviewed against an actual UI observation before real runs')
     if args.snapshot != goal['reset']['snapshot']:
         raise ValueError('Snapshot differs from pre-registered initial state')
-    if not os.environ.get('OPENAI_API_KEY') or not args.model:
+    provider = getattr(args, 'provider', 'openai-compatible')
+    if provider == 'minimax' and row['group'] == 'B0':
+        raise ValueError('B0 original model client is not adapted to MiniMax; no baseline run was started')
+    minimax = None
+    if provider == 'minimax':
+        sys.path.insert(0, str(ROOT / 'experiments'))
+        from minimax_credentials_b import existing_minimax
+        minimax = existing_minimax()
+        args.model = args.model or minimax.model
+    if (not minimax and not os.environ.get('OPENAI_API_KEY')) or not args.model:
         raise ValueError('Model configuration missing; no device reset or paid request performed')
     apk = Path(args.apk).resolve()
     apk_hash = digest_file(apk)
@@ -131,12 +142,13 @@ def execute(args):
              commit=git('rev-parse', 'HEAD'), branch=git('branch', '--show-current'),
              working_tree_dirty=bool(git('status', '--porcelain')), apk_sha256=apk_hash,
              device=args.device, device_snapshot=args.snapshot, model=args.model,
-             python=platform.python_version(), backend='LLMDroid-Droidbot',
+             python=platform.python_version(), backend='LLMDroid-Droidbot', provider=provider,
              backend_version=git('rev-parse', 'HEAD'), evaluator_version='maestro-b-independent/1',
              prompt_sha256=canonical_hash(dict(oracle=ORACLE_INSTRUCTION,
                               fixed_runtime=digest_file(ROOT / 'LLMDroid-Droidbot/droidbot/maestro/fixed_runtime.py'))),
              budget_sha256=canonical_hash(goal['budget']), config_sha256=canonical_hash(dict(model=args.model,
-                        base_url=os.environ.get('OPENAI_BASE_URL'), group=row['group'])),
+                        base_url=minimax.base_url if minimax else os.environ.get('OPENAI_BASE_URL'),
+                        group=row['group'], provider=provider, effort='low' if minimax else None)),
              rerun_reason=None, original_run_id=None)
         local = ROOT / '.local-b' / row['run_id']
         local.mkdir(parents=True, exist_ok=False)
@@ -144,7 +156,9 @@ def execute(args):
         write_json(local / 'manifest.json', manifest)
         env = dict(os.environ, MAESTRO_GOAL_FILE=str(local / 'goal.json'),
                    MAESTRO_MANIFEST_FILE=str(local / 'manifest.json'), MAESTRO_MODEL=args.model,
-                   LLMDROID_MAESTRO='0')
+                   LLMDROID_MAESTRO='0', MAESTRO_PROVIDER=provider)
+        if minimax:
+            env.update(MINIMAX_API_KEY=minimax.api_key, MINIMAX_BASE_URL=minimax.base_url)
         output.mkdir(parents=True)
         command = [sys.executable, 'start.py', '-d', args.device, '-a', str(apk),
                    '-o', str(output), '-policy', 'dfs_greedy' if row['group'] == 'B0' else 'maestro_fixed',

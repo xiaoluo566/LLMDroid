@@ -83,7 +83,9 @@ class AccountedBackend:
         except Exception as error:
             self.ledger.usage(getattr(error, 'input_tokens', None), getattr(error, 'output_tokens', None))
             self.trace.write(request.role, 'request_failed', request_id=request.request_id,
-                             error_type=type(error).__name__)
+                             error_type=type(error).__name__,
+                             input_tokens=getattr(error, 'input_tokens', None),
+                             output_tokens=getattr(error, 'output_tokens', None))
             raise
         self.ledger.usage(response.input_tokens, response.output_tokens)
         self.trace.write(request.role, 'response', request_id=request.request_id,
@@ -143,6 +145,29 @@ def independent_evaluate(run_root, private_spec):
     if private_spec['goal_id'] != manifest['goal_id']:
         raise ValueError('Independent evaluation goal mismatch')
     try:
+        if 'sequence' in private_spec:
+            case = json.loads(contained_file(root, 'case.json').read_text(encoding='utf-8'))
+            sequence = private_spec['sequence']
+            steps = case['steps']
+            if not sequence or len(steps) != len(sequence):
+                raise ValueError('Required action sequence incomplete')
+            event_types = {'CLICK': 'touch', 'TEXT': 'set_text', 'BACK': 'key', 'ENTER': 'key'}
+            for expected_step, actual in zip(sequence, steps):
+                execution, action = actual['execution'], actual['action']
+                event_path = contained_file(root, actual['event_ref'])
+                event = json.loads(event_path.read_text(encoding='utf-8'))
+                native = event['event']
+                if (not execution['dispatched'] or execution['execution_status'] != 'OBSERVED'
+                        or execution['action_id'] != actual['action_id']
+                        or digest_file(event_path) != actual['event_sha256']
+                        or action['kind'] != expected_step['kind']
+                        or native.get('event_type') != event_types.get(expected_step['kind'])
+                        or event['start_state'] != actual['start_state']
+                        or event['stop_state'] != actual['stop_state']):
+                    raise ValueError('Independent event sequence mismatch')
+                if (expected_step.get('resource_id') is not None and
+                        (native.get('view') or {}).get('resource_id') != expected_step['resource_id']):
+                    raise ValueError('Independent native target mismatch')
         page_doc = json.loads(contained_file(root, 'final_snapshot.json').read_text(encoding='utf-8'))
         from .schemas import PageSnapshot, WidgetSnapshot
         page = PageSnapshot(page_doc['run_id'], page_doc['state_version'], page_doc['state_id'],

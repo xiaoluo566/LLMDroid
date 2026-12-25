@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from maestro.bridge import DroidBotBridge
-from maestro.case_export import canonical_hash, write_json
+from maestro.case_export import canonical_hash, digest_file, write_json
 from maestro.decision_backend import CallableDecisionBackend, ModelRequest, ModelResponse, ResponseFormatError
 from maestro.experiment import (AccountedBackend, BudgetExceeded, BudgetLedger, build_matrix,
                                 independent_evaluate, summarize, validate_goal)
@@ -121,3 +121,23 @@ def test_navigation_uses_current_state_and_handles_failed_edges():
     assert DroidBotBridge.navigation(utg, a, b).status == 'UNREACHABLE'
     utg.get_navigation_steps = lambda *_: [(b, 'event')]
     assert DroidBotBridge.navigation(utg, a, b).status == 'STALE'
+
+
+def test_independent_sequence_checks_actual_event_target_and_hash(tmp_path):
+    write_json(tmp_path / 'manifest.json', dict(run_id='run', goal_id='g'))
+    native = dict(event_type='touch', view={'resource_id': 'fixture:id/nav'})
+    write_json(tmp_path / 'events/e.json', dict(start_state='before', stop_state='after', event=native))
+    page = PageSnapshot('run', 2, 'after', (WidgetSnapshot('w', 'label', 'saved'),))
+    write_json(tmp_path / 'final_snapshot.json', dict(asdict(page), event_ref='events/e.json'))
+    step = dict(action_id='a', action={'kind': 'CLICK'},
+        execution=dict(action_id='a', dispatched=True, execution_status='OBSERVED'),
+        event_ref='events/e.json', event_sha256=digest_file(tmp_path / 'events/e.json'),
+        start_state='before', stop_state='after')
+    write_json(tmp_path / 'case.json', {'steps': [step]})
+    private = dict(goal_id='g', rules=spec()['steps'][0]['rules'],
+                   sequence=[dict(kind='CLICK', resource_id='fixture:id/nav')])
+    assert independent_evaluate(tmp_path, private)['status'] == 'PASS'
+    private['sequence'][0]['resource_id'] = 'fixture:id/wrong'
+    assert independent_evaluate(tmp_path, private)['status'] == 'UNKNOWN'
+    private['sequence'].append(dict(kind='CLICK'))
+    assert independent_evaluate(tmp_path, private)['status'] == 'UNKNOWN'

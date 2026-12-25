@@ -14,7 +14,7 @@ from .android_runtime import observed_record, verified_event_ref
 from .case_export import RunRecorder, canonical_hash, write_json
 from .decision_backend import ModelRequest, ResponseFormatError
 from .experiment import AccountedBackend, BudgetExceeded, BudgetLedger, validate_goal
-from .oracle_agent import OracleAgent, OracleGate
+from .oracle_agent import OracleAgent, OracleGate, model_widgets
 from .oracle_feedback import FeedbackClassifier, OracleRule, RuleChecker
 from .schemas import ActionKind, ActionProposal, GoalState
 
@@ -108,13 +108,15 @@ class FixedGoalRuntime:
                                          if k not in {'variable_ref', 'expected'}} for row in step['rules']]
             public = dict(run_id=self.run_id, goal_id=self.goal['goal_id'],
                  state_version=page.state_version, goal=self.goal['description'],
-                 step_index=self.index, step=visible_step, widgets=[asdict(w) for w in page.widgets],
+                 step_index=self.index, step=visible_step, widgets=model_widgets(page),
                  variables=dict(state.variables), feedback=self.feedback,
                  remaining_budget=self.ledger.metrics())
             if self.group == 'B1':
                 proposal = self._request('single_agent', dict(public, instruction=(
                     'Plan this fixed step and propose action data and required rule IDs together. '
                     'Return exactly {"step_index":integer,"value":string or null,"rule_ids":[IDs]}. '
+                    'Copy step.rules[*].rule_id into rule_ids in the same order; never copy requirement_id. '
+                    'For non-TEXT actions value must be null. For TEXT use the exact literal or confirmed reference. '
                     'Use all required pre-registered rules and do not modify the fixed goal.')))
                 if set(proposal) != {'step_index', 'value', 'rule_ids'}:
                     raise ValueError('Invalid Single-Agent output')
@@ -292,13 +294,23 @@ def create_fixed_policy(device, app):
     """Constructed only when explicitly selecting -policy maestro_fixed."""
     from ..policy.input_policy import InputPolicy, InputInterruptedException
     from ..input_event import IntentEvent
-    from .decision_backend import OpenAICompatibleBackend
-    from openai import OpenAI
     goal = json.loads(Path(os.environ['MAESTRO_GOAL_FILE']).read_text(encoding='utf-8'))
     manifest = json.loads(Path(os.environ['MAESTRO_MANIFEST_FILE']).read_text(encoding='utf-8'))
-    client = OpenAI(api_key=os.environ['OPENAI_API_KEY'], base_url=os.environ.get('OPENAI_BASE_URL'),
-                    max_retries=0, timeout=30)
-    backend = OpenAICompatibleBackend(client, os.environ['MAESTRO_MODEL'])
+    if os.environ.get('MAESTRO_PROVIDER') == 'minimax':
+        from .minimax_backend import MiniMaxBackend
+        base = os.environ.get('MINIMAX_BASE_URL', 'https://api.minimaxi.com/anthropic').rstrip('/')
+        base = base.removesuffix('/v1')
+        if not base.endswith('/anthropic'):
+            base += '/anthropic'
+        backend = MiniMaxBackend(os.environ['MINIMAX_API_KEY'], os.environ['MAESTRO_MODEL'], base,
+                    max_tokens=int(os.environ.get('MINIMAX_MAX_OUTPUT_TOKENS', '2048')),
+                    effort=os.environ.get('MINIMAX_EFFORT', 'low'))
+    else:
+        from .decision_backend import OpenAICompatibleBackend
+        from openai import OpenAI
+        client = OpenAI(api_key=os.environ['OPENAI_API_KEY'], base_url=os.environ.get('OPENAI_BASE_URL'),
+                        max_retries=0, timeout=30)
+        backend = OpenAICompatibleBackend(client, os.environ['MAESTRO_MODEL'])
 
     class FixedPolicy(InputPolicy):
         def __init__(self):
