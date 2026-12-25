@@ -1,0 +1,14 @@
+# Python 3.12; exact installed versions are recorded in requirements-b.lock.txt.
+pytest
+pytest-cov
+setuptools<81
+networkx
+Pillow
+openai==1.109.1
+httpx==0.28.1
+androguard==4.1.3
+JPype1
+scikit-learn
+scipy
+requests
+opencv-python-headless

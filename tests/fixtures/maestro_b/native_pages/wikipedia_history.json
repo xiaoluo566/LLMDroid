@@ -1,0 +1,917 @@
+{
+  "run_id": "native-capture",
+  "state_version": 3,
+  "state_id": "06bcd9a15eb09639cd2ee6906fd45d7e",
+  "widgets": [
+    {
+      "widget_id": "w40c8a6941263ffda",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/action_bar_root",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wfaaa0a4f8972d059",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "android:id/content",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wf27c0949585835b8",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/main_toolbar",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        1080,
+        312
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wb2415ec8a9399a42",
+      "widget_type": "label",
+      "text": "Search",
+      "resource_id": null,
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        44,
+        180,
+        251,
+        268
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w0da384985176b405",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/fragment_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        312,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w7d0bddf488006c3a",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/fragment_main_coordinator",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        312,
+        1080,
+        2075
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w670386ab7fc284df",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/main_view_pager",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        312,
+        1080,
+        2075
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wfb10cec032459425",
+      "widget_type": "scroller",
+      "text": "",
+      "resource_id": null,
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "SWIPE_DOWN",
+        "SWIPE_LEFT",
+        "SWIPE_RIGHT",
+        "SWIPE_UP"
+      ],
+      "bounds": [
+        0,
+        312,
+        1080,
+        2075
+      ],
+      "scroll_axis": "vertical",
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "we0b81b444fc2583e",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/history_list",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        312,
+        1080,
+        2075
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wc07e2277f081c60c",
+      "widget_type": "button",
+      "text": "Search Wikipedia Search Wikipedia",
+      "resource_id": "org.wikipedia:id/search_card",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        44,
+        320,
+        1036,
+        452
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w17554bb8f2e5a3d5",
+      "widget_type": "label",
+      "text": "Search Wikipedia",
+      "resource_id": null,
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        44,
+        320,
+        176,
+        452
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wc4cc70636ffc9e15",
+      "widget_type": "label",
+      "text": "Search Wikipedia",
+      "resource_id": null,
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        176,
+        359,
+        904,
+        412
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w30a23adb3389bf7d",
+      "widget_type": "button",
+      "text": "Voice input search",
+      "resource_id": "org.wikipedia:id/voice_search_button",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        904,
+        320,
+        1036,
+        452
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w45d2d84380444ddf",
+      "widget_type": "label",
+      "text": "History",
+      "resource_id": "org.wikipedia:id/history_title",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        0,
+        518,
+        1080,
+        650
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w43ae3228d12e5c6a",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/history_empty_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        312,
+        1080,
+        2075
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w0b0499c2b015e522",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/history_empty_image",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        335,
+        973,
+        745,
+        1414
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wccef6136d003a72d",
+      "widget_type": "label",
+      "text": "No recently viewed articles",
+      "resource_id": "org.wikipedia:id/history_empty_title",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        203,
+        1458,
+        877,
+        1532
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wddb32de0eb11622f",
+      "widget_type": "label",
+      "text": "Track what you've been reading here.",
+      "resource_id": "org.wikipedia:id/history_empty_message",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        181,
+        1565,
+        899,
+        1624
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w5131c390c6e43164",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/main_nav_tab_border",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        0,
+        2075,
+        1080,
+        2076
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w48d28892bd564b20",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/main_nav_tab_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        2076,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "we0e2077be9ffd14b",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/main_nav_tab_layout",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        2076,
+        864,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w743c91c5c5fa4d2f",
+      "widget_type": "button",
+      "text": "Explore",
+      "resource_id": "org.wikipedia:id/nav_tab_explore",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        0,
+        2076,
+        216,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w5bf32ded0c1eadf5-1",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_icon_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        20,
+        2098,
+        196,
+        2186
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w2b19c61171c671b6",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_icon_view",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        75,
+        2109,
+        141,
+        2175
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "we50c37a8f93f2969-1",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_labels_group",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        57,
+        2198,
+        158,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wd781f425ea88d010",
+      "widget_type": "label",
+      "text": "Explore",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_small_label_view",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        57,
+        2198,
+        158,
+        2239
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wf86cc5e947a386b1",
+      "widget_type": "button",
+      "text": "Saved",
+      "resource_id": "org.wikipedia:id/nav_tab_reading_lists",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        216,
+        2076,
+        432,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w5bf32ded0c1eadf5-2",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_icon_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        236,
+        2098,
+        412,
+        2186
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wb9357f3d380bf1be",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_icon_view",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        291,
+        2109,
+        357,
+        2175
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "we50c37a8f93f2969-2",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_labels_group",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        282,
+        2198,
+        365,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w38dc0256ec431eb5",
+      "widget_type": "label",
+      "text": "Saved",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_small_label_view",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        282,
+        2198,
+        364,
+        2239
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wee70460da5aff537",
+      "widget_type": "label",
+      "text": "Search",
+      "resource_id": "org.wikipedia:id/nav_tab_search",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        432,
+        2076,
+        648,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w5bf32ded0c1eadf5-3",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_icon_container",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        452,
+        2098,
+        628,
+        2186
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wbfcdc597f219b7e7",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_active_indicator_view",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        452,
+        2098,
+        628,
+        2186
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w0f8ce0875ad6e25c",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_icon_view",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        507,
+        2109,
+        573,
+        2175
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "we50c37a8f93f2969-3",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_labels_group",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        492,
+        2198,
+        587,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w8226904dffe60f9f",
+      "widget_type": "label",
+      "text": "Search",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_large_label_view",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        492,
+        2198,
+        587,
+        2239
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w80d8e3428affb3ec",
+      "widget_type": "button",
+      "text": "Edits",
+      "resource_id": "org.wikipedia:id/nav_tab_edits",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        648,
+        2076,
+        864,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w5bf32ded0c1eadf5-4",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_icon_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        668,
+        2098,
+        844,
+        2186
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wcad08d62f402ac4c",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_icon_view",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        723,
+        2109,
+        789,
+        2175
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "we50c37a8f93f2969-4",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_labels_group",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        722,
+        2198,
+        789,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wfa6cdb1ef8949e9b",
+      "widget_type": "label",
+      "text": "Edits",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_small_label_view",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        722,
+        2198,
+        789,
+        2239
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w2a4db2d79b6bd5c2",
+      "widget_type": "button",
+      "text": "More",
+      "resource_id": "org.wikipedia:id/nav_more_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        864,
+        2076,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w51e5458459061149",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "org.wikipedia:id/menu_icon",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        939,
+        2109,
+        1005,
+        2175
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w3b34ea8000271ecd",
+      "widget_type": "label",
+      "text": "More",
+      "resource_id": null,
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        864,
+        2197,
+        1080,
+        2238
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    }
+  ]
+}

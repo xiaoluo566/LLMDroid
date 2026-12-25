@@ -1,0 +1,65 @@
+{
+  "tag": "2026-12-25_212115",
+  "event": {
+    "event_type": "touch",
+    "log_lines": null,
+    "action_type": "CLICK",
+    "logger": "Logger",
+    "_InputEvent__visit_count": 2,
+    "_target": "Widget",
+    "_UIEvent__state": null,
+    "_UIEvent__listener": null,
+    "x": null,
+    "y": null,
+    "view": {
+      "package": "org.wikipedia",
+      "visible": true,
+      "checkable": false,
+      "child_count": 2,
+      "editable": false,
+      "clickable": true,
+      "is_password": false,
+      "focusable": true,
+      "enabled": true,
+      "content_description": "Saved",
+      "children": [
+        39,
+        42
+      ],
+      "focused": false,
+      "bounds": [
+        [
+          216,
+          2076
+        ],
+        [
+          432,
+          2274
+        ]
+      ],
+      "resource_id": "org.wikipedia:id/nav_tab_reading_lists",
+      "checked": false,
+      "text": null,
+      "class": "android.widget.FrameLayout",
+      "scrollable": false,
+      "selected": false,
+      "long_clickable": false,
+      "parent": 31,
+      "temp_id": 38,
+      "size": "216*198",
+      "signature": "[class]android.widget.FrameLayout[resource_id]org.wikipedia:id/nav_tab_reading_lists[text]None[enabled,,]",
+      "view_str": "9daf85c6a372153f8224276a1ace85a6",
+      "widget": "Widget",
+      "content_free_signature": "[class]android.widget.FrameLayout[resource_id]org.wikipedia:id/nav_tab_reading_lists",
+      "allowed_actions": [
+        "touch"
+      ],
+      "special_attrs": [],
+      "local_id": "10",
+      "desc": "<button text='Saved' bound_box=216,2076,432,2274></button>"
+    }
+  },
+  "start_state": "06bcd9a15eb09639cd2ee6906fd45d7e",
+  "stop_state": "cb6d709c78f2d9ad1892b9ad6f53d03f",
+  "event_str": "TouchEvent(state=06bcd9a15eb09639cd2ee6906fd45d7e, view=9daf85c6a372153f8224276a1ace85a6(MainActivity}/FrameLayout-))"
+}

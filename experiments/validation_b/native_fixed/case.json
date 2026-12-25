@@ -1,0 +1,103 @@
+{
+  "schema_version": "maestro-b/1",
+  "run_id": "native-no-model-smoke",
+  "goal": {
+    "goal_id": "native-saved-smoke",
+    "description": "Open the observed Saved page",
+    "package": "org.wikipedia",
+    "initial_state": "06bcd9a15eb09639cd2ee6906fd45d7e",
+    "reset": {
+      "snapshot": "NOT_PREREGISTERED"
+    },
+    "budget": {
+      "seconds": 300,
+      "events": 40,
+      "model_calls": 12,
+      "tokens": 24000,
+      "replans": 2
+    },
+    "steps": [
+      {
+        "kind": "CLICK",
+        "resource_id": "org.wikipedia:id/nav_tab_reading_lists",
+        "rules": [
+          {
+            "rule_id": "saved-visible",
+            "requirement_id": "saved-page-marker",
+            "kind": "widget_exists",
+            "expected_source": "registered_rule",
+            "expected": null,
+            "widget_id": null,
+            "resource_id": "org.wikipedia:id/menu_search_lists",
+            "variable_ref": null,
+            "required": true
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action_id": "native-no-model-smoke:a1",
+      "action": {
+        "action_id": "native-no-model-smoke:a1",
+        "kind": "CLICK",
+        "widget_id": "wf86cc5e947a386b1",
+        "source_state_version": 1,
+        "value": null,
+        "value_ref": null
+      },
+      "execution": {
+        "action_id": "native-no-model-smoke:a1",
+        "dispatched": true,
+        "before_state_version": 1,
+        "after_state_version": 2,
+        "execution_status": "OBSERVED",
+        "next_subgoal": null
+      },
+      "event_ref": "events/event_2026-12-25_211005.json",
+      "oracle": {
+        "run_id": "native-no-model-smoke",
+        "goal_id": "native-saved-smoke",
+        "action_id": "native-no-model-smoke:a1",
+        "before_version": 1,
+        "oracle_revision": 1,
+        "rules": [
+          {
+            "rule_id": "saved-visible",
+            "requirement_id": "saved-page-marker",
+            "kind": "widget_exists",
+            "expected_source": "registered_rule",
+            "expected": null,
+            "widget_id": null,
+            "resource_id": "org.wikipedia:id/menu_search_lists",
+            "variable_ref": null,
+            "required": true
+          }
+        ],
+        "expected_values": [],
+        "evidence_requests": [
+          "UI snapshot"
+        ]
+      },
+      "results": [
+        {
+          "rule_id": "saved-visible",
+          "oracle_revision": 1,
+          "status": "PASS",
+          "observed": "Filter my lists",
+          "expected": null,
+          "evidence_refs": [
+            "events/event_2026-12-25_211005.json"
+          ],
+          "reason": "Frozen rule evaluated"
+        }
+      ],
+      "start_state": "06bcd9a15eb09639cd2ee6906fd45d7e",
+      "stop_state": "cb6d709c78f2d9ad1892b9ad6f53d03f",
+      "event_sha256": "b1da41a30d0cb73577a424e600634ef9847379b7306099323267f6baf3caefc4"
+    }
+  ],
+  "status": "PASS",
+  "reason": "All public required rules passed; independent evaluation still required"
+}

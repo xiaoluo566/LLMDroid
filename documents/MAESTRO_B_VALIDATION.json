@@ -1,0 +1,140 @@
+{
+  "kind": "ENGINEERING_VALIDATION_NOT_MAIN_EXPERIMENT",
+  "timestamp_utc": "2026-12-25T13:22:50.492362+00:00",
+  "baseline_commit": "59bd19676d48898dd0e624a36d17bb8c09390aef",
+  "branch": "feat/maestro-bridge-oracle-b",
+  "python": "3.12.7",
+  "tests": {
+    "passed": 1381,
+    "failed": 0,
+    "skipped": 0,
+    "warnings": 58,
+    "subtests_passed": 190,
+    "elapsed_seconds": 47.38,
+    "log": ".local-b/test-final.log",
+    "log_sha256": "cb9907db3ac4e8de1946a12752936f98ae5e8fe12c7c4d492be48944a39bb56d"
+  },
+  "coverage": {
+    "all_maestro": {
+      "covered_lines": 6156,
+      "num_statements": 6591,
+      "percent_covered": 93.40009103322713,
+      "percent_covered_display": "93",
+      "missing_lines": 435,
+      "excluded_lines": 4,
+      "percent_statements_covered": 93.40009103322713,
+      "percent_statements_covered_display": "93"
+    },
+    "b_seven_core_modules": {
+      "covered_statements": 762,
+      "total_statements": 828,
+      "percentage": 92.02898550724638
+    },
+    "per_b_module": {
+      "bridge.py": {
+        "covered_lines": 31,
+        "num_statements": 31,
+        "percent_covered": 100.0,
+        "percent_covered_display": "100",
+        "missing_lines": 0,
+        "excluded_lines": 0,
+        "percent_statements_covered": 100.0,
+        "percent_statements_covered_display": "100"
+      },
+      "case_export.py": {
+        "covered_lines": 116,
+        "num_statements": 122,
+        "percent_covered": 95.08196721311475,
+        "percent_covered_display": "95",
+        "missing_lines": 6,
+        "excluded_lines": 0,
+        "percent_statements_covered": 95.08196721311475,
+        "percent_statements_covered_display": "95"
+      },
+      "experiment.py": {
+        "covered_lines": 168,
+        "num_statements": 187,
+        "percent_covered": 89.83957219251337,
+        "percent_covered_display": "90",
+        "missing_lines": 19,
+        "excluded_lines": 0,
+        "percent_statements_covered": 89.83957219251337,
+        "percent_statements_covered_display": "90"
+      },
+      "fixed_runtime.py": {
+        "covered_lines": 226,
+        "num_statements": 262,
+        "percent_covered": 86.25954198473282,
+        "percent_covered_display": "86",
+        "missing_lines": 36,
+        "excluded_lines": 0,
+        "percent_statements_covered": 86.25954198473282,
+        "percent_statements_covered_display": "86"
+      },
+      "oracle_agent.py": {
+        "covered_lines": 67,
+        "num_statements": 67,
+        "percent_covered": 100.0,
+        "percent_covered_display": "100",
+        "missing_lines": 0,
+        "excluded_lines": 0,
+        "percent_statements_covered": 100.0,
+        "percent_statements_covered_display": "100"
+      },
+      "oracle_feedback.py": {
+        "covered_lines": 94,
+        "num_statements": 95,
+        "percent_covered": 98.94736842105263,
+        "percent_covered_display": "99",
+        "missing_lines": 1,
+        "excluded_lines": 0,
+        "percent_statements_covered": 98.94736842105263,
+        "percent_statements_covered_display": "99"
+      },
+      "strict_replay_policy.py": {
+        "covered_lines": 60,
+        "num_statements": 64,
+        "percent_covered": 93.75,
+        "percent_covered_display": "94",
+        "missing_lines": 4,
+        "excluded_lines": 0,
+        "percent_statements_covered": 93.75,
+        "percent_statements_covered_display": "94"
+      }
+    },
+    "source_report": ".local-b/coverage-final.json",
+    "source_sha256": "11c90649633711b72727debbd9e0c51797488f0ddd522665fcc66690d746118e"
+  },
+  "real_device_smoke": {
+    "status": "PASS",
+    "independent_ui_check": "PASS",
+    "device_events": 1,
+    "actual_model_calls": 0,
+    "proposal_adapter_calls": 3,
+    "kind": "SCRIPTED_BACKEND_REAL_DEVICE",
+    "research_conclusion": null
+  },
+  "strict_real_replay": {
+    "status": "PASS",
+    "reason": "All recorded events replayed in order; business evaluation is separate",
+    "replayed_steps": 1,
+    "total_steps": 1,
+    "evidence_refs": [
+      "events/event_2026-12-25_212115.json"
+    ],
+    "business_success": null
+  },
+  "actual_page_samples": 5,
+  "actual_model_calls": 0,
+  "main_experiment_runs": 0,
+  "full_goal_set_frozen": false,
+  "human_cross_review": false,
+  "remote_push_performed": false,
+  "limitations": [
+    "Formal goals, snapshots and private truths are not frozen",
+    "Real model experiment postponed by user",
+    "TimePlanner tutorial overlay caused no-op navigation attempts",
+    "Token cap depends on returned usage; B0 internal cost integration incomplete",
+    "Recorded replay PASS is not business success"
+  ]
+}

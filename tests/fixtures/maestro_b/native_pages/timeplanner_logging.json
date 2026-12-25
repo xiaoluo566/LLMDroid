@@ -1,0 +1,782 @@
+{
+  "run_id": "native-capture",
+  "state_version": 2,
+  "state_id": "c98aa3129a973f68966be7152b2027f0",
+  "widgets": [
+    {
+      "widget_id": "w713acdcd890603f9",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/action_bar_root",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w72d38665b3d8b3b3",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "android:id/content",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wad33bcb76d2fc06c",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/toolbar_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w976d414c32b62f6c",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/toolbar",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        1080,
+        268
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wdbc4897253bf142a",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/toolbar_layout",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        683,
+        268
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w32f185b4fa534627",
+      "widget_type": "label",
+      "text": "Logging",
+      "resource_id": "com.albul.timeplanner:id/toolbar_label",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        0,
+        136,
+        683,
+        268
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w8f79ee311c660c6e",
+      "widget_type": "button",
+      "text": "Filter",
+      "resource_id": "com.albul.timeplanner:id/filter_button",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        683,
+        136,
+        815,
+        268
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w60de6a7b6dce5774",
+      "widget_type": "button",
+      "text": "Search",
+      "resource_id": "com.albul.timeplanner:id/search_button",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        815,
+        136,
+        947,
+        268
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w48a99aac6d14263f",
+      "widget_type": "button",
+      "text": "More options",
+      "resource_id": null,
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK",
+        "LONG_PRESS"
+      ],
+      "bounds": [
+        947,
+        136,
+        1080,
+        268
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w1e23a1055bdb8e7e",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/fab_menu",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        1024,
+        627,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wa090ece937950bfa",
+      "widget_type": "button",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/fab_expand_menu_button",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK",
+        "LONG_PRESS"
+      ],
+      "bounds": [
+        22,
+        2066,
+        176,
+        2220
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wa186246b57e4f80f",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/form_content_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        0,
+        268,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wa664a6034a2c3558",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/drawer_layout",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        268,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w7f1d488fbe49a4d2",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/content_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        268,
+        1080,
+        2136
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wda81ff5e59acbae1",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/logging_scroll",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        268,
+        1080,
+        2136
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wa58b393864b4babd",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/logging_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        268,
+        1080,
+        2136
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w263f2442e357f49b",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/popup_anchor",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        0,
+        268,
+        1,
+        269
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w261a50eaa9ae6069",
+      "widget_type": "label",
+      "text": "Nothing planned for today",
+      "resource_id": "com.albul.timeplanner:id/empty_log_area",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        281,
+        1004,
+        799,
+        1319
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w23e6efef5f61c80b",
+      "widget_type": "label",
+      "text": "Or filters applied",
+      "resource_id": null,
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        397,
+        1341,
+        683,
+        1400
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "web3f5bf6558b4365",
+      "widget_type": "button",
+      "text": "GET STARTED",
+      "resource_id": "com.albul.timeplanner:id/get_started_fab",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        576,
+        1949,
+        1052,
+        2081
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wfb03629fd4752b48",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": null,
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        0,
+        2135,
+        1080,
+        2136
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wd3f98dc09d3b8f66",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/bottom_bar",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        2136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wdcd9afd3f4f327eb",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/bb_bottom_bar_outer_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        2136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w015023930b43529a",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/bb_bottom_bar_item_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        154,
+        2136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wa357c8c5e5be8129",
+      "widget_type": "button",
+      "text": "Logging",
+      "resource_id": "com.albul.timeplanner:id/log_button",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK",
+        "LONG_PRESS"
+      ],
+      "bounds": [
+        158,
+        2136,
+        415,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w31b8c87973b8b637",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/bb_bottom_bar_icon",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        253,
+        2136,
+        319,
+        2212
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wdfc51929f9423d05",
+      "widget_type": "label",
+      "text": "Logging",
+      "resource_id": "com.albul.timeplanner:id/bb_bottom_bar_title",
+      "selected": true,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        226,
+        2212,
+        346,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wa33f061319700570",
+      "widget_type": "button",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/control_button",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK",
+        "LONG_PRESS"
+      ],
+      "bounds": [
+        415,
+        2136,
+        580,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w4bcdf4d3162aa303",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/bb_bottom_bar_icon",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        464,
+        2136,
+        530,
+        2238
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wff493604144af935",
+      "widget_type": "button",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/schedule_button",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK",
+        "LONG_PRESS"
+      ],
+      "bounds": [
+        580,
+        2136,
+        745,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w6c8a36885e39f044",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/bb_bottom_bar_icon",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        629,
+        2136,
+        695,
+        2238
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wedb36b49edb0292f",
+      "widget_type": "button",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/stat_button",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK",
+        "LONG_PRESS"
+      ],
+      "bounds": [
+        745,
+        2136,
+        910,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wa1ee0f2f023ab062",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/bb_bottom_bar_icon",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        794,
+        2136,
+        860,
+        2238
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w818d98bedbfe339d",
+      "widget_type": "button",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/misc_button",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK",
+        "LONG_PRESS"
+      ],
+      "bounds": [
+        910,
+        2136,
+        1075,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w3730b41fc6a952ba",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/bb_bottom_bar_icon",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        959,
+        2136,
+        1025,
+        2238
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w6b4506f2fe410c3a",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/tutorial_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        136,
+        1080,
+        2274
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "w97ee24c33bfde1ce",
+      "widget_type": "label",
+      "text": "",
+      "resource_id": "com.albul.timeplanner:id/tutorial_content_container",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [],
+      "bounds": [
+        0,
+        1609,
+        1080,
+        1883
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    },
+    {
+      "widget_id": "wcc96c6d1ac0d8ac3",
+      "widget_type": "label",
+      "text": "Powerful functionality requires some special features. Please complete following tutorials to get maximum of this app",
+      "resource_id": "com.albul.timeplanner:id/tutorial_description_field",
+      "selected": false,
+      "checked": false,
+      "checkable": false,
+      "supported_actions": [
+        "CLICK"
+      ],
+      "bounds": [
+        0,
+        1609,
+        1080,
+        1883
+      ],
+      "scroll_axis": null,
+      "focused": false,
+      "input_occluded": false
+    }
+  ]
+}

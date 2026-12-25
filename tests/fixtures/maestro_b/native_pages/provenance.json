@@ -1,0 +1,42 @@
+[
+  {
+    "fixture": "timeplanner_tutorial.json",
+    "source": ".local-b/capture-timeplanner-4/page_1.json",
+    "sha256": "3f237486ddc9828f185a18c59600c38695c252eaaceaff4a24940fd43ff63f0a",
+    "state_id": "a1bcda9327cfe9819610a2b09065c458",
+    "kind": "ACTUAL_DEVICE_STATE",
+    "human_reviewed": false
+  },
+  {
+    "fixture": "timeplanner_logging.json",
+    "source": ".local-b/capture-timeplanner-4/page_2.json",
+    "sha256": "f7bc3f4eff6690afcbb82f60b710ed1ffd83621f91ba67dd52ae317932fa77a4",
+    "state_id": "c98aa3129a973f68966be7152b2027f0",
+    "kind": "ACTUAL_DEVICE_STATE",
+    "human_reviewed": false
+  },
+  {
+    "fixture": "wikipedia_explore.json",
+    "source": ".local-b/capture-wikipedia-3/page_1.json",
+    "sha256": "b61f280c75d56fcee9417fae15c93ab3f60a7a50050218f7c24843c70dbb2f4a",
+    "state_id": "e76a70d76933d460dc66934e583b4168",
+    "kind": "ACTUAL_DEVICE_STATE",
+    "human_reviewed": false
+  },
+  {
+    "fixture": "wikipedia_saved.json",
+    "source": ".local-b/capture-wikipedia-3/page_2.json",
+    "sha256": "0802871adc9b52f7866dd1069ca15ff888c3ccc40d47cd29da9b967375157fe3",
+    "state_id": "cb6d709c78f2d9ad1892b9ad6f53d03f",
+    "kind": "ACTUAL_DEVICE_STATE",
+    "human_reviewed": false
+  },
+  {
+    "fixture": "wikipedia_history.json",
+    "source": ".local-b/capture-wikipedia-3/page_3.json",
+    "sha256": "1776099b280fd07a7a6d774ccb91fae1e31cf1dad95e85106e5b091e7d0bcef4",
+    "state_id": "06bcd9a15eb09639cd2ee6906fd45d7e",
+    "kind": "ACTUAL_DEVICE_STATE",
+    "human_reviewed": false
+  }
+]

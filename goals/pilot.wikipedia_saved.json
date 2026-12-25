@@ -1,0 +1,43 @@
+[
+  {
+    "goal_id": "native-saved-smoke",
+    "description": "Open the observed Saved page",
+    "package": "org.wikipedia",
+    "initial_state": "06bcd9a15eb09639cd2ee6906fd45d7e",
+    "reset": {
+      "snapshot": "PENDING_FREEZE"
+    },
+    "budget": {
+      "seconds": 300,
+      "events": 40,
+      "model_calls": 12,
+      "tokens": 24000,
+      "replans": 2
+    },
+    "steps": [
+      {
+        "kind": "CLICK",
+        "resource_id": "org.wikipedia:id/nav_tab_reading_lists",
+        "rules": [
+          {
+            "rule_id": "saved-visible",
+            "requirement_id": "saved-page-marker",
+            "kind": "widget_exists",
+            "expected_source": "registered_rule",
+            "expected": null,
+            "widget_id": null,
+            "resource_id": "org.wikipedia:id/menu_search_lists",
+            "variable_ref": null,
+            "required": true
+          }
+        ]
+      }
+    ],
+    "reviewed": false,
+    "template_eligible": true,
+    "variable_target": false,
+    "apk_sha256": "cb75df1c5967e68039e9724eb3f3d5e4ac64b3cd46bf4dc1bf4bcdc99ab300cf",
+    "observation_ref": "tests/fixtures/maestro_b/native_pages/wikipedia_history.json",
+    "scope": "PILOT_UI_NAVIGATION_ONLY_NOT_MAIN_GOAL_SET"
+  }
+]

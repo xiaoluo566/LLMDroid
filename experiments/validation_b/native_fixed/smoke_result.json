@@ -1,0 +1,9 @@
+{
+  "status": "PASS",
+  "independent_ui_check": "PASS",
+  "device_events": 1,
+  "actual_model_calls": 0,
+  "proposal_adapter_calls": 3,
+  "kind": "SCRIPTED_BACKEND_REAL_DEVICE",
+  "research_conclusion": null
+}

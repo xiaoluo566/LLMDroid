@@ -1,0 +1,20 @@
+{
+  "status": "PASS",
+  "rules": [
+    {
+      "rule_id": "selected-saved-label",
+      "oracle_revision": 1,
+      "status": "PASS",
+      "observed": "Saved",
+      "expected": "Saved",
+      "evidence_refs": [
+        "events/event_2026-12-25_211005.json",
+        "final_snapshot.json"
+      ],
+      "reason": "Frozen rule evaluated"
+    }
+  ],
+  "evaluator_version": "maestro-b-independent/1",
+  "private_spec_sha256": "985fe022758b144e9bdb4cd9a92ed7537dc56c64e01367b56b2f84ba9d114a35",
+  "timestamp": "2026-12-25T13:18:42.743806+00:00"
+}

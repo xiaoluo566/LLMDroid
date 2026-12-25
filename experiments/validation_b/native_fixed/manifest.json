@@ -1,0 +1,9 @@
+{
+  "run_id": "native-no-model-smoke",
+  "goal_id": "native-saved-smoke",
+  "group": "M",
+  "validation_kind": "SCRIPTED_BACKEND_REAL_DEVICE",
+  "included_in_main_experiments": false,
+  "schema_version": "maestro-b/1",
+  "ended_at": "2026-12-25T13:10:09.624994+00:00"
+}

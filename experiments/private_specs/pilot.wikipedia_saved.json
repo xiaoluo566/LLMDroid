@@ -1,0 +1,15 @@
+{
+  "goal_id": "native-saved-smoke",
+  "rules": [
+    {
+      "rule_id": "selected-saved-label",
+      "requirement_id": "saved-tab-selected",
+      "kind": "text_equals",
+      "expected_source": "registered_rule",
+      "expected": "Saved",
+      "resource_id": "org.wikipedia:id/navigation_bar_item_large_label_view"
+    }
+  ],
+  "reviewed": false,
+  "scope": "PILOT_ONLY"
+}
